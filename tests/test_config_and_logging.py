@@ -83,3 +83,26 @@ def test_status_logger_separates_info_and_debug_and_saves_stall(tmp_path):
     assert "OCR raw roi" in debug_txt
     assert stall.exists() and stall.parent.name == "stalls"
     assert stall.name.endswith("_unknown.png")
+
+
+def test_logger_handles_rich_markup_like_strings(tmp_path):
+    logger = AssistLogger(log_dir=tmp_path, verbose=True)
+    try:
+        logger.status("OCR text=[/] and [/bold cyan]")
+        logger.debug("OCR raw roi=(0,0,10,10) text=[/dim] [/]")
+        logger.update_panel(
+            run_num=2,
+            area="023[/]",
+            progress="1/5",
+            ore="190[/dim]",
+            state="UNKNOWN",
+            paused=True,
+        )
+    finally:
+        logger.close()
+
+    status_txt = (tmp_path / "status.log").read_text(encoding="utf-8")
+    debug_txt = (tmp_path / "debug.log").read_text(encoding="utf-8")
+    assert "OCR text=[/] and [/bold cyan]" in status_txt
+    assert "text=[/dim] [/]" in debug_txt
+

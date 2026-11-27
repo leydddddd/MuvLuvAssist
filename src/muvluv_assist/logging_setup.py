@@ -10,6 +10,7 @@ import re
 
 from PIL import Image
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 
 _SAFE_TAG_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -57,13 +58,13 @@ class AssistLogger:
         """Record a user-facing milestone to status.log, debug.log, and the terminal."""
         self._status_logger.info(msg)
         self._debug_logger.info(msg)
-        self.console.print(f"[bold cyan][INFO][/bold cyan] {msg}")
+        self.console.print(f"[bold cyan][INFO][/bold cyan] {escape(msg)}")
 
     def debug(self, msg: str) -> None:
         """Record low-level diagnostic details to debug.log (and console when verbose)."""
         self._debug_logger.debug(msg)
         if self.verbose:
-            self.console.print(f"[dim][DEBUG] {msg}[/dim]")
+            self.console.print(f"[dim][DEBUG] {escape(msg)}[/dim]")
 
     def update_panel(
         self,
@@ -83,7 +84,9 @@ class AssistLogger:
         if summary == self._last_panel_text:
             return
         self._last_panel_text = summary
-        self.console.print(Panel(summary, title="Muv-Luv Maze Dive", expand=False))
+        self.console.print(
+            Panel(escape(summary), title="Muv-Luv Maze Dive", expand=False)
+        )
 
     def save_stall_frame(self, rgb_image: Image.Image, tag: str) -> Path:
         """Save an unrecognized or stalled RGB frame into `logs/stalls/`."""
