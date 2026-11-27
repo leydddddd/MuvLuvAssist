@@ -115,6 +115,128 @@ def test_fg_flash_restores_foreground_even_if_cursor_restore_fails():
     assert ("restore_fg", 202) in calls
 
 
+def test_fg_flash_settle_delays_and_restore_order(monkeypatch):
+    events = []
+
+    class TraceApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return (xy[0] + 10, xy[1] + 20)
+
+        def attach_set_foreground(self, hwnd):
+            events.append(("attach_fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            events.append(("restore_fg", hwnd))
+
+        def set_cursor_pos(self, xy):
+            events.append(("cursor", xy))
+
+        def send_left_click(self, down_ms):
+            events.append(("click", down_ms))
+
+    monkeypatch.setattr("time.sleep", lambda sec: events.append(("sleep", round(sec * 1000))))
+    ctrl = FgFlashInputController(cooldown_sec=0.0, mouse_down_ms=30, api=TraceApi())
+    assert ctrl.pre_click_settle_ms == 35
+    assert ctrl.post_click_settle_ms == 35
+    assert ctrl.click_client(101, (960, 506), (1920, 1013)) is True
+    assert events == [
+        ("attach_fg", 101),
+        ("cursor", (970, 526)),
+        ("sleep", 35),
+        ("click", 30),
+        ("sleep", 35),
+        ("restore_fg", 202),
+        ("cursor", (50, 60)),
+    ]
+
+
+def test_fg_flash_zero_settle_skips_sleep_and_negative_settle_raises(monkeypatch):
+    events = []
+
+    class TraceApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return xy
+
+        def attach_set_foreground(self, hwnd):
+            events.append(("attach_fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            events.append(("restore_fg", hwnd))
+
+        def set_cursor_pos(self, xy):
+            events.append(("cursor", xy))
+
+        def send_left_click(self, down_ms):
+            events.append(("click", down_ms))
+
+    monkeypatch.setattr("time.sleep", lambda sec: events.append(("sleep", sec)))
+    ctrl = FgFlashInputController(
+        cooldown_sec=0.0,
+        mouse_down_ms=30,
+        api=TraceApi(),
+        pre_click_settle_ms=0,
+        post_click_settle_ms=0,
+    )
+    assert ctrl.click_client(101, (960, 506), (1920, 1013)) is True
+    assert events == [
+        ("attach_fg", 101),
+        ("cursor", (960, 506)),
+        ("click", 30),
+        ("restore_fg", 202),
+        ("cursor", (50, 60)),
+    ]
+
+    with pytest.raises(ValueError, match="pre_click_settle_ms"):
+        FgFlashInputController(0.0, 30, api=TraceApi(), pre_click_settle_ms=-1)
+    with pytest.raises(ValueError, match="post_click_settle_ms"):
+        FgFlashInputController(0.0, 30, api=TraceApi(), post_click_settle_ms=-1)
+
+
+def test_fg_flash_restores_cursor_even_if_restore_foreground_fails(monkeypatch):
+    calls = []
+
+    class FgRestoreFailApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return xy
+
+        def attach_set_foreground(self, hwnd):
+            pass
+
+        def restore_foreground(self, hwnd):
+            calls.append(("restore_fg", hwnd))
+            raise OSError("SetForegroundWindow failed")
+
+        def set_cursor_pos(self, xy):
+            calls.append(("cursor", xy))
+
+        def send_left_click(self, down_ms):
+            pass
+
+    monkeypatch.setattr("time.sleep", lambda _sec: None)
+    ctrl = FgFlashInputController(cooldown_sec=0.0, mouse_down_ms=25, api=FgRestoreFailApi())
+    with pytest.raises(OSError, match="SetForegroundWindow failed"):
+        ctrl.click_client(101, (960, 506), (1920, 1013))
+    assert ("cursor", (50, 60)) in calls
+
+
 def test_scale_client_point_clamps_bounds_and_rejects_invalid_client_size():
     assert scale_client_point((960, 506), (1280, 675)) == (640, 337)
     assert scale_client_point((-25, -10), (800, 422)) == (0, 0)

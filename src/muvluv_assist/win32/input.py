@@ -64,15 +64,23 @@ class FgFlashInputController:
         mouse_down_ms: int,
         api: InputApi | None = None,
         canonical_size: tuple[int, int] = DEFAULT_CANONICAL_SIZE,
+        pre_click_settle_ms: int = 35,
+        post_click_settle_ms: int = 35,
     ) -> None:
         if cooldown_sec < 0:
             raise ValueError("cooldown_sec must be non-negative")
         if mouse_down_ms < 0:
             raise ValueError("mouse_down_ms must be non-negative")
+        if pre_click_settle_ms < 0:
+            raise ValueError("pre_click_settle_ms must be non-negative")
+        if post_click_settle_ms < 0:
+            raise ValueError("post_click_settle_ms must be non-negative")
 
         self.cooldown_sec = float(cooldown_sec)
         self.mouse_down_ms = int(mouse_down_ms)
         self.canonical_size = canonical_size
+        self.pre_click_settle_ms = int(pre_click_settle_ms)
+        self.post_click_settle_ms = int(post_click_settle_ms)
         self._api: InputApi = api if api is not None else CtypesWin32Api()
         self._last_click_time: float | None = None
 
@@ -96,16 +104,20 @@ class FgFlashInputController:
             prev_cursor = self._api.get_cursor_pos()
             self._api.attach_set_foreground(hwnd)
             self._api.set_cursor_pos(screen_xy)
+            if self.pre_click_settle_ms > 0:
+                time.sleep(self.pre_click_settle_ms / 1000.0)
             self._api.send_left_click(self.mouse_down_ms)
+            if self.post_click_settle_ms > 0:
+                time.sleep(self.post_click_settle_ms / 1000.0)
             self._last_click_time = time.monotonic()
             return True
         finally:
             try:
-                if prev_cursor is not None:
-                    self._api.set_cursor_pos(prev_cursor)
-            finally:
                 if prev_fg:
                     self._api.restore_foreground(prev_fg)
+            finally:
+                if prev_cursor is not None:
+                    self._api.set_cursor_pos(prev_cursor)
 
 
 class DryRunInputController:
