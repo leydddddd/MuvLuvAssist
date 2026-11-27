@@ -1,0 +1,736 @@
+"""Maze Dive finite state machine runner, hotkeys, and watchdog/stall recovery."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import ctypes
+import os
+import time
+from typing import Any
+
+import numpy as np
+
+from muvluv_assist.config import AppConfig, EventConfig
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.policies import (
+    choose_event_action,
+    choose_relic_card,
+    choose_route_node,
+    choose_shop_action,
+    choose_support_action,
+    detect_route_nodes,
+    read_lowest_squad_hp,
+)
+from muvluv_assist.maze.states import ScreenObservation, ScreenState, classify_screen
+from muvluv_assist.maze.tuneup import (
+    TuneUpSpender,
+    _canonical_tab_name,
+    _detect_active_tab,
+    _match_card_rule,
+)
+from muvluv_assist.vision.matcher import has_pink_cta_bottom_right, has_skip_button
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import (
+    BOTTOM_NAV_QUEST_PT,
+    COMBAT_SKIP_BOX,
+    LOBBY_ARROW_LEFT_PT,
+    LOBBY_ARROW_RIGHT_PT,
+    LOBBY_PREPARE_PT,
+    PREP_EXPLORE_PT,
+    PROMO_CLOSE_X,
+    PROMO_OK_CENTER,
+    QUEST_MAZE_DIVE_PT,
+    ROUTE_SELECT_BTN_PT,
+    TUNEUP_DONE_PT,
+    pil_to_bgr,
+)
+from muvluv_assist.win32.input import DryRunInputController, InputController
+from muvluv_assist.win32.window import GameWindowController
+
+_NEXT_CTA_PT: tuple[int, int] = (1720, 935)
+
+_NAMED_VK_MAP: dict[str, int] = {
+    "ESC": 0x1B,
+    "ESCAPE": 0x1B,
+    "PAUSE": 0x13,
+    "SPACE": 0x20,
+    "END": 0x23,
+    "HOME": 0x24,
+}
+
+
+def resolve_hotkey_vk(name: str) -> int:
+    """Resolve a configured hotkey string (e.g. `'F8'`, `'F9'`) to its Win32 VK code."""
+    cleaned = name.strip().upper()
+    if not cleaned:
+        raise ValueError("Hotkey name must be non-empty")
+    if cleaned in _NAMED_VK_MAP:
+        return _NAMED_VK_MAP[cleaned]
+    if cleaned.startswith("F") and cleaned[1:].isdigit():
+        fn_num = int(cleaned[1:])
+        if 1 <= fn_num <= 24:
+            return 0x70 + (fn_num - 1)
+    if cleaned.startswith("0X"):
+        return int(cleaned, 16)
+    if len(cleaned) == 1 and cleaned.isalnum():
+        return ord(cleaned)
+    raise ValueError(f"Unsupported hotkey name: {name!r}")
+
+
+def make_win32_hotkey_checker(user32: Any | None = None) -> Callable[[int], bool]:
+    """Return a callable polling `user32.GetAsyncKeyState(vk)` high-order key-down bit `0x8000`."""
+    if user32 is None:
+        if os.name != "nt":
+            return lambda _vk: False
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+
+    def _is_key_down(vk: int) -> bool:
+        return bool(int(user32.GetAsyncKeyState(int(vk))) & 0x8000)
+
+    return _is_key_down
+
+
+class MazeRunner:
+    """Drives the end-to-end Maze Dive FSM loop with pause/stop hotkeys and stall dumps."""
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        window_ctrl: GameWindowController,
+        input_ctrl: InputController,
+        ocr: OcrEngine,
+        logger: AssistLogger,
+        *,
+        hotkey_checker: Callable[[int], bool] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        tuneup_spender: TuneUpSpender | None = None,
+        max_area_adjust_steps: int = 25,
+    ) -> None:
+        self.cfg = cfg
+        self.window_ctrl = window_ctrl
+        self.input_ctrl = input_ctrl
+        self.ocr = ocr
+        self.logger = logger
+
+        self._hotkey_checker = (
+            hotkey_checker if hotkey_checker is not None else make_win32_hotkey_checker()
+        )
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self.tuneup_spender = (
+            tuneup_spender
+            if tuneup_spender is not None
+            else TuneUpSpender(cfg.tune_up, ocr, input_ctrl, logger, sleep_fn=sleep_fn)
+        )
+        self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
+        self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
+        self._max_area_adjust_steps = max(1, int(max_area_adjust_steps))
+
+        self.run_num: int = 1
+        self.completed_runs: int = 0
+        self.current_area: int | None = None
+        self.current_progress: str | None = None
+        self.current_ore: int | None = None
+        self.last_state: ScreenState | None = None
+        self.unknown_since: float | None = None
+        self.paused: bool = False
+        self.stopped: bool = False
+
+        self._prev_bgr: np.ndarray | None = None
+        self._prev_key_down: dict[int, bool] = {}
+        self._last_skip_click_at: float | None = None
+        self._last_min_hp_pct: int | None = None
+        self._run_completion_pending: bool = False
+        self._area_adjust_steps: int = 0
+        self._combat_wait_logged: bool = False
+        self._unknown_wait_logged: bool = False
+        self._empty_route_polls: int = 0
+
+    def _area_str(self) -> str:
+        return f"{self.current_area:03d}" if self.current_area is not None else "???"
+
+    def _prog_str(self) -> str:
+        return self.current_progress or "?/?"
+
+    def _ore_str(self) -> str:
+        return str(self.current_ore) if self.current_ore is not None else "?"
+
+    def _is_dry_run(self) -> bool:
+        return bool(self.cfg.window.dry_run or isinstance(self.input_ctrl, DryRunInputController))
+
+    def _check_rising_edge(self, vk: int) -> bool:
+        is_down = bool(self._hotkey_checker(vk))
+        was_down = self._prev_key_down.get(vk, False)
+        self._prev_key_down[vk] = is_down
+        return is_down and not was_down
+
+    def _poll_hotkeys(self) -> None:
+        if self._check_rising_edge(self._stop_vk):
+            self.stopped = True
+            self.logger.status(
+                f"[Run #{self.run_num}] Stop hotkey ({self.cfg.runner.stop_hotkey}) pressed -> stopping cleanly"
+            )
+            return
+        if self._check_rising_edge(self._pause_vk):
+            self.paused = not self.paused
+            verb = "Paused" if self.paused else "Resumed"
+            self.logger.status(
+                f"[Run #{self.run_num}] {verb} via {self.cfg.runner.pause_hotkey}"
+            )
+
+    def _update_panel(self, state_label: str) -> None:
+        self.logger.update_panel(
+            run_num=self.run_num,
+            area=self._area_str(),
+            progress=self._prog_str(),
+            ore=self._ore_str(),
+            state=state_label,
+            paused=self.paused,
+        )
+
+    def _click(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        clicked = self.input_ctrl.click_client(hwnd, canonical_xy, client_size)
+        if not clicked:
+            self.logger.debug(
+                f"[Run #{self.run_num}] Click at {canonical_xy} suppressed by cooldown"
+            )
+        return clicked
+
+    def _check_stall(self, now: float, rgb_img: Any | None, tag: str) -> bool:
+        if self.unknown_since is None:
+            self.unknown_since = now
+            return False
+        elapsed = now - self.unknown_since
+        if elapsed < self.cfg.runner.stall_timeout_sec:
+            return False
+
+        if rgb_img is not None:
+            stall_path = self.logger.save_stall_frame(rgb_img, tag)
+            note = f"saved {stall_path.name}"
+        else:
+            note = "no frame available"
+        self.logger.status(
+            f"[Run #{self.run_num}] Stalled on {tag.upper()} for {elapsed:.1f}s ({note}) -> stopping"
+        )
+        self.stopped = True
+        return True
+
+    def _update_context_from_obs(self, obs: ScreenObservation) -> None:
+        if obs.area is not None:
+            self.current_area = obs.area
+        if obs.progress is not None:
+            self.current_progress = obs.progress
+        if obs.ore is not None:
+            self.current_ore = obs.ore
+
+    def _handle_promo(
+        self,
+        obs: ScreenObservation,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        is_purchased = "purchased" in obs.header_text.lower()
+        target_xy = PROMO_OK_CENTER if is_purchased else PROMO_CLOSE_X
+        btn_label = "OK" if is_purchased else "X"
+        if not self._click(hwnd, target_xy, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Promo] Dismissed {obs.header_text or 'popup'} -> clicked {btn_label}"
+        )
+        return f"Promo -> {btn_label}"
+
+    def _finalize_pending_run(self, state_label: str) -> bool:
+        """Complete a pending run upon returning to Lobby/Outside Maze; return True if max_runs reached."""
+        if not self._run_completion_pending:
+            return False
+        self.completed_runs += 1
+        self._run_completion_pending = False
+        self._last_min_hp_pct = None
+        self.current_progress = None
+        self.logger.status(
+            f"[Run #{self.run_num}] Run complete (total completed={self.completed_runs})"
+        )
+        if (
+            self.cfg.runner.max_runs > 0
+            and self.completed_runs >= self.cfg.runner.max_runs
+        ):
+            self.logger.status(
+                f"[Run #{self.run_num}] Reached max_runs={self.cfg.runner.max_runs} -> stopping cleanly"
+            )
+            self.stopped = True
+            return True
+        self.run_num += 1
+        self._update_panel(state_label)
+        return False
+
+    def _handle_outside_maze(
+        self,
+        obs: ScreenObservation,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        if self._finalize_pending_run(ScreenState.OUTSIDE_MAZE.value):
+            return "STOP"
+
+        if "quest" in obs.header_text.lower():
+            if not self._click(hwnd, QUEST_MAZE_DIVE_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Nav] Quest hub -> clicking MAZE DIVE"
+            )
+            return "Nav -> MAZE DIVE"
+
+        if not self._click(hwnd, BOTTOM_NAV_QUEST_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Nav] Outside Maze ({obs.header_text or '?'}) -> clicking Quest tab"
+        )
+        return "Nav -> Quest tab"
+
+    def _handle_lobby(
+        self,
+        obs: ScreenObservation,
+        hwnd: int,
+        client_size: tuple[int, int],
+        now: float,
+        rgb_img: Any,
+    ) -> str:
+        if self._finalize_pending_run(ScreenState.LOBBY.value):
+            return "STOP"
+
+        if self.cfg.start_area.mode == "fixed":
+            target_area = self.cfg.start_area.target_area
+            if obs.area is None:
+                if self._check_stall(now, rgb_img, "lobby_area_unreadable"):
+                    return "STOP"
+                return "WAIT"
+            if obs.area != target_area:
+                if self._area_adjust_steps >= self._max_area_adjust_steps:
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()}] Start Area "
+                        f"adjustment exceeded {self._max_area_adjust_steps} steps -> stopping"
+                    )
+                    self.stopped = True
+                    return "STOP"
+                arrow_pt = (
+                    LOBBY_ARROW_RIGHT_PT if obs.area < target_area else LOBBY_ARROW_LEFT_PT
+                )
+                arrow_sym = ">" if obs.area < target_area else "<"
+                if not self._click(hwnd, arrow_pt, client_size):
+                    return "WAIT"
+                self._area_adjust_steps += 1
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {obs.area:03d}] Start Area {obs.area:03d} "
+                    f"!= target {target_area:03d} -> clicking {arrow_sym}"
+                )
+                return f"Start Area {obs.area:03d} -> {target_area:03d} ({arrow_sym})"
+
+        self._area_adjust_steps = 0
+        if not self._click(hwnd, LOBBY_PREPARE_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()}] Start Area verified: {self._area_str()} -> clicking Prepare"
+        )
+        return "Lobby -> Prepare"
+
+    def _handle_quest_prep(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._area_adjust_steps = 0
+        self._last_skip_click_at = None
+        self._last_min_hp_pct = None
+        if not self._click(hwnd, PREP_EXPLORE_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()}] Quest Preparation -> clicking Explore"
+        )
+        return "Quest Prep -> Explore"
+
+    def _handle_combat(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+        now: float,
+    ) -> str:
+        if self.cfg.combat.auto_skip and has_skip_button(bgr):
+            ready = (
+                self._last_skip_click_at is None
+                or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
+            )
+            if ready and self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
+                self._last_skip_click_at = now
+                self._combat_wait_logged = False
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> clicked SKIP"
+                )
+                return "Combat -> SKIP"
+            self.logger.debug(
+                f"[Run #{self.run_num}] Combat SKIP cooldown active -> waiting"
+            )
+            return "WAIT"
+
+        if not self._combat_wait_logged:
+            self._combat_wait_logged = True
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()}] Combat in progress -> waiting"
+            )
+        return "WAIT"
+
+    def _handle_victory(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._last_skip_click_at = None
+        if not has_pink_cta_bottom_right(bgr):
+            return "WAIT"
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()}] VICTORY -> clicking Next"
+        )
+        return "Victory -> Next"
+
+    def _handle_defeat(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._last_skip_click_at = None
+        if self.cfg.combat.on_defeat == "stop":
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()}] DEFEAT (on_defeat='stop') -> stopping cleanly"
+            )
+            self.stopped = True
+            return "STOP"
+
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()}] DEFEAT (on_defeat='retry') -> returning to Lobby"
+        )
+        return "Defeat -> retry"
+
+    def _handle_select_relic(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        xy, desc = choose_relic_card(bgr, self.ocr, self.cfg.relic_priority)
+        if not self._click(hwnd, xy, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Relic -> {desc}"
+        )
+        return desc
+
+    def _handle_select_route(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        nodes = detect_route_nodes(bgr, self.ocr)
+        min_hp = read_lowest_squad_hp(bgr, self.ocr)
+        self._last_min_hp_pct = min_hp
+        chosen = choose_route_node(nodes, min_hp, self.cfg.route)
+        if chosen is None:
+            self._empty_route_polls += 1
+            if self._empty_route_polls < 3:
+                return "WAIT"
+            if not self._click(hwnd, ROUTE_SELECT_BTN_PT, client_size):
+                return "WAIT"
+            self._empty_route_polls = 0
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Route fallback -> Select Route"
+            )
+            return "Route -> fallback Select Route"
+
+        self._empty_route_polls = 0
+        if not chosen.is_selected:
+            if not self._click(hwnd, chosen.center_xy, client_size):
+                return "WAIT"
+            options = [node.node_type for node in nodes]
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                f"Route options: {options} (min_hp={min_hp}%) -> Selecting {chosen.node_type}"
+            )
+            return f"Route select {chosen.node_type}"
+
+        if not self._click(hwnd, ROUTE_SELECT_BTN_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+            f"Route confirmed -> {chosen.node_type} (min_hp={min_hp}%)"
+        )
+        return f"Route confirm {chosen.node_type}"
+
+    def _handle_event(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        event_cfg = self.cfg.event
+        if (
+            self._last_min_hp_pct is not None
+            and self._last_min_hp_pct < self.cfg.event.escape_hp_threshold
+        ):
+            ordered = ["Escape"] + [
+                item
+                for item in self.cfg.event.priority
+                if item.strip().lower() != "escape"
+            ]
+            event_cfg = EventConfig(
+                priority=ordered,
+                escape_hp_threshold=self.cfg.event.escape_hp_threshold,
+            )
+        xy, desc = choose_event_action(bgr, self.ocr, event_cfg)
+        if not self._click(hwnd, xy, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Event -> {desc}"
+        )
+        return desc
+
+    def _handle_rest(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._last_min_hp_pct = None
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Rest -> clicking Next"
+        )
+        return "Rest -> Next"
+
+    def _handle_shop(
+        self,
+        obs: ScreenObservation,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        xy, desc = choose_shop_action(bgr, self.ocr, obs.ore, self.cfg.shop)
+        if xy is not None and not self._click(hwnd, xy, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Shop -> {desc}"
+        )
+        return desc
+
+    def _handle_support(
+        self,
+        obs: ScreenObservation,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        xy, desc = choose_support_action(obs.state, bgr, self.ocr, self.cfg.support)
+        if not self._click(hwnd, xy, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Support -> {desc}"
+        )
+        return desc
+
+    def _handle_search_results(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._run_completion_pending = True
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Search Results] Area {self._area_str()} Cleared | "
+            f"Progress {self._prog_str()} | Ore Obtained: {self._ore_str()}"
+        )
+        return "Search Results -> Next"
+
+    def _handle_tune_up(
+        self,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        self._run_completion_pending = True
+        if self._is_dry_run():
+            ore = self.tuneup_spender.read_ore(bgr)
+            mult = self.tuneup_spender.read_multiplier(bgr)
+            active_tab = _detect_active_tab(bgr)
+            daily_limit = (
+                self.tuneup_spender.read_daily_limit(bgr)
+                if active_tab == "Daily"
+                else None
+            )
+            daily_exhausted = daily_limit is not None and daily_limit[0] <= 0
+            cards = self.tuneup_spender.inspect_cards(bgr)
+            target_xy = TUNEUP_DONE_PT
+            target_desc = "Done"
+            if self.cfg.tune_up.enabled and (ore is None or ore > 0):
+                for rule in self.cfg.tune_up.priority_queue:
+                    canon_tab = _canonical_tab_name(rule.tab)
+                    if canon_tab is None or (canon_tab == "Daily" and daily_exhausted):
+                        continue
+                    card = _match_card_rule(cards, rule.item)
+                    if card is not None and card.button_state == "action":
+                        target_xy = card.button_xy
+                        target_desc = f"card {card.title}"
+                        break
+            self._click(hwnd, target_xy, client_size)
+            self.logger.status(
+                f"[Run #{self.run_num} | Tune-up DRY-RUN] Ore={ore} | Mult={mult or '?'} "
+                f"| Cards={len(cards)} -> planned {target_desc}"
+            )
+            return f"Tune-up dry-run ({target_desc})"
+
+        def _capture_tuneup_bgr() -> np.ndarray | None:
+            self._poll_hotkeys()
+            if self.stopped:
+                return None
+            rgb = self.window_ctrl.capture_rgb(hwnd)
+            if rgb is None:
+                return None
+            return pil_to_bgr(rgb)
+
+        remaining_ore = self.tuneup_spender.run_spend_session(
+            hwnd, client_size, _capture_tuneup_bgr
+        )
+        if remaining_ore >= 0:
+            self.current_ore = remaining_ore
+        self.logger.status(
+            f"[Run #{self.run_num} | Tune-up] Session finished (remaining Ore={remaining_ore})"
+        )
+        return f"Tune-up complete (ore={remaining_ore})"
+
+    def step_once(self) -> str:
+        """Poll hotkeys, capture and classify one frame, and perform at most one FSM action."""
+        self._poll_hotkeys()
+        if self.stopped:
+            self._update_panel("STOPPED")
+            return "STOP"
+        if self.paused:
+            self._update_panel(
+                self.last_state.value if self.last_state is not None else "PAUSED"
+            )
+            return "PAUSED"
+
+        now = self._monotonic()
+        info = self.window_ctrl.find_window()
+        if info is None:
+            if self._check_stall(now, None, "window_missing"):
+                return "STOP"
+            return "WAIT"
+
+        if info.iconic and hasattr(self.window_ctrl, "wake_and_send_back"):
+            self.window_ctrl.wake_and_send_back()
+
+        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+        if rgb_img is None:
+            if self._check_stall(now, None, "capture_failed"):
+                return "STOP"
+            return "WAIT"
+
+        client_size = (
+            info.client_size
+            if info.client_size[0] > 0 and info.client_size[1] > 0
+            else (rgb_img.width, rgb_img.height)
+        )
+        bgr = pil_to_bgr(rgb_img)
+        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
+        self.last_state = obs.state
+
+        if obs.state == ScreenState.TRANSITION:
+            self.logger.debug(f"[Run #{self.run_num}] Transition/fade frame ignored")
+            return "WAIT"
+
+        self._prev_bgr = bgr
+
+        if obs.state == ScreenState.UNKNOWN:
+            self._update_panel(obs.state.value)
+            if self._check_stall(now, rgb_img, "unknown"):
+                return "STOP"
+            if not self._unknown_wait_logged:
+                self._unknown_wait_logged = True
+                self.logger.debug(
+                    f"[Run #{self.run_num}] UNKNOWN screen (header={obs.header_text!r}) -> waiting"
+                )
+            return "WAIT"
+
+        if not (
+            obs.state == ScreenState.LOBBY
+            and self.cfg.start_area.mode == "fixed"
+            and obs.area is None
+        ):
+            self.unknown_since = None
+        self._unknown_wait_logged = False
+        if obs.state != ScreenState.COMBAT:
+            self._combat_wait_logged = False
+
+        self._update_context_from_obs(obs)
+        self._update_panel(obs.state.value)
+
+        handlers: dict[ScreenState, Callable[[], str]] = {
+            ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
+            ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
+            ScreenState.LOBBY: lambda: self._handle_lobby(obs, info.hwnd, client_size, now, rgb_img),
+            ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(info.hwnd, client_size),
+            ScreenState.COMBAT: lambda: self._handle_combat(bgr, info.hwnd, client_size, now),
+            ScreenState.VICTORY: lambda: self._handle_victory(bgr, info.hwnd, client_size),
+            ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
+            ScreenState.SELECT_RELIC: lambda: self._handle_select_relic(bgr, info.hwnd, client_size),
+            ScreenState.SELECT_ROUTE: lambda: self._handle_select_route(bgr, info.hwnd, client_size),
+            ScreenState.EVENT: lambda: self._handle_event(bgr, info.hwnd, client_size),
+            ScreenState.REST: lambda: self._handle_rest(info.hwnd, client_size),
+            ScreenState.SHOP: lambda: self._handle_shop(obs, bgr, info.hwnd, client_size),
+            ScreenState.SUPPORT_TYPE: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
+            ScreenState.SUPPORT_LIST: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
+            ScreenState.SELECT_HELPER: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
+            ScreenState.SEARCH_RESULTS: lambda: self._handle_search_results(info.hwnd, client_size),
+            ScreenState.TUNE_UP: lambda: self._handle_tune_up(bgr, info.hwnd, client_size),
+        }
+        return handlers[obs.state]()
+
+    def run_loop(self, max_steps: int | None = None) -> int:
+        """Run the Maze Dive FSM until stopped, `max_runs`, or `max_steps` is reached."""
+        steps = 0
+        try:
+            while max_steps is None or steps < max_steps:
+                steps += 1
+                result = self.step_once()
+                if result == "STOP" or self.stopped:
+                    break
+                if max_steps is not None and steps >= max_steps:
+                    break
+                interval = self.cfg.window.screenshot_interval_sec
+                if interval > 0:
+                    self._sleep(interval)
+        except KeyboardInterrupt:
+            self.stopped = True
+            self.logger.status(
+                f"[Run #{self.run_num}] Interrupted (Ctrl+C) -> stopping cleanly"
+            )
+        return self.completed_runs
+
+
+__all__ = [
+    "MazeRunner",
+    "make_win32_hotkey_checker",
+    "resolve_hotkey_vk",
+]
