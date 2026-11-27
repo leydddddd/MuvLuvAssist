@@ -208,6 +208,19 @@ def _make_event_choice_frame(choices: tuple[str, str] = ("Take Ore", "Escape")) 
     return img
 
 
+def _make_rest_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (12, 12, 12))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=40)
+    font_md = ImageFont.load_default(size=28)
+    draw.rectangle((60, 100, 800, 900), fill=(85, 110, 145))
+    draw.text((900, 210), "Breather", fill=(255, 255, 255), font=font_lg)
+    draw.text((900, 280), "HP +30%", fill=(220, 245, 230), font=font_md)
+    draw.rectangle((1535, 880, 1835, 975), fill=(250, 70, 145))
+    draw.text((1655, 912), "Next", fill=(255, 255, 255), font=font_md)
+    return img
+
+
 def _make_unknown_frame() -> Image.Image:
     rng = np.random.default_rng(7)
     arr = rng.integers(0, 256, size=(CANONICAL_SIZE[1], CANONICAL_SIZE[0], 3), dtype=np.uint8)
@@ -521,13 +534,9 @@ def test_select_route_select_then_confirm_and_event_low_hp_escape(
         [("BATTLE", True), ("EVENT", False), ("BATTLE", False)], [20, 85]
     )
     ev_frame = _make_event_choice_frame(("Take Ore", "Escape"))
-    rest_frame = _load_rgb_frame("frame_0194") if (
-        Path(__file__).resolve().parents[2] / "explore_captures"
-    ).is_dir() else None
+    rest_frame = _make_rest_frame()
 
-    frames = [route_unselected, route_selected, route_low_hp, ev_frame]
-    if rest_frame is not None:
-        frames.extend([rest_frame, ev_frame])
+    frames = [route_unselected, route_selected, route_low_hp, ev_frame, rest_frame, ev_frame]
 
     win_ctrl = FakeWindowController(frames)
     input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
@@ -550,15 +559,17 @@ def test_select_route_select_then_confirm_and_event_low_hp_escape(
         assert "Confirm" in step2 or "SHOP" in step2
         # Step 3: Route with min_hp=20 (< 35) -> clicks Select Route
         runner.step_once()
+        assert runner._last_min_hp_pct == 20
         # Step 4: EVENT after min_hp=20 -> chooses Escape over Take Ore!
         step4 = runner.step_once()
         assert "Escape" in step4
-        if rest_frame is not None:
-            # Step 5: REST resets cached min_hp
-            runner.step_once()
-            # Step 6: EVENT after REST -> chooses Take Ore again!
-            step6 = runner.step_once()
-            assert "Take Ore" in step6
+        # Step 5: REST resets cached min_hp
+        step5 = runner.step_once()
+        assert "Rest" in step5
+        assert runner._last_min_hp_pct is None
+        # Step 6: EVENT after REST -> chooses Take Ore again!
+        step6 = runner.step_once()
+        assert "Take Ore" in step6
     finally:
         logger.close()
 
@@ -566,9 +577,8 @@ def test_select_route_select_then_confirm_and_event_low_hp_escape(
     assert input_ctrl.canonical_points[0][1] in range(345, 536)
     assert input_ctrl.canonical_points[1] == ROUTE_SELECT_BTN_PT
     assert input_ctrl.canonical_points[3] == EVENT_CHOICE_BOXES[1].center
-    if rest_frame is not None:
-        assert input_ctrl.canonical_points[4] == (1720, 935)
-        assert input_ctrl.canonical_points[5] == EVENT_CHOICE_BOXES[0].center
+    assert input_ctrl.canonical_points[4] == (1720, 935)
+    assert input_ctrl.canonical_points[5] == EVENT_CHOICE_BOXES[0].center
 
 
 def test_combat_cooldown_defeat_handling_and_outside_nav(
@@ -910,3 +920,199 @@ def test_window_missing_capture_fail_and_unreadable_lobby_area_stall_and_ctrl_c(
         assert r3.stopped is True
     finally:
         logger3.close()
+
+
+def _make_tuneup_frame(ore: int, mult: str = "x1") -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (55, 78, 115))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=30)
+    font_sm = ImageFont.load_default(size=20)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((155, 32), "Tune-up", fill=(30, 35, 45), font=font_lg)
+    draw.rectangle((1650, 45, 1860, 108), fill=(240, 245, 250))
+    draw.text((1740, 58), str(ore), fill=(30, 35, 45), font=font_lg)
+    draw.rectangle((1650, 152, 1785, 194), fill=(45, 55, 75))
+    draw.text((1695, 160), mult, fill=(255, 255, 255), font=font_sm)
+    tx, ty = TUNEUP_TAB_PTS["Mining"]
+    draw.rectangle((tx - 80, ty - 35, tx + 80, ty + 35), fill=(25, 145, 245))
+    slot = TUNEUP_CARD_SLOTS[0]
+    draw.rectangle((slot.x1, slot.y1, slot.x2, slot.y2), fill=(215, 225, 240), outline=(30, 45, 75), width=4)
+    draw.rectangle((slot.x1 + 16, slot.y1 + 16, slot.x1 + 150, slot.y2 - 16), fill=(35, 50, 80))
+    draw.rectangle((slot.x1 + 170, slot.y1 + 8, slot.x2 - 15, slot.y1 + 58), fill=(250, 252, 255))
+    draw.text((slot.x1 + 185, slot.y1 + 18), "Mining Rate (Funds)", fill=(30, 35, 45), font=font_sm)
+    draw.text((slot.x1 + 185, slot.y1 + 65), "Lv1/20", fill=(40, 45, 55), font=font_sm)
+    draw.rectangle((slot.x1 + 435, slot.y1 + 52, slot.x2 - 12, slot.y2 - 14), fill=(248, 82, 158))
+    draw.text((slot.x1 + 485, slot.y1 + 66), "Power-up", fill=(255, 255, 255), font=font_sm)
+    draw.rectangle((slot.x1 + 490, slot.y1 + 106, slot.x2 - 22, slot.y2 - 20), fill=(40, 45, 55))
+    draw.text((slot.x1 + 545, slot.y1 + 114), "8", fill=(255, 255, 255), font=font_sm)
+    return img
+
+
+def test_tuneup_hotkeys_f8_pause_blocks_and_f9_stops_cleanly(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # A. F8 pause inside TUNE_UP blocks capture/clicks until F8 resumes
+    tune_246 = _make_tuneup_frame(246)
+    tune_0 = _make_tuneup_frame(0)
+
+    class CountingWindowCtrl(FakeWindowController):
+        def __init__(self, frames: list[Image.Image]) -> None:
+            super().__init__(frames)
+            self.capture_calls = 0
+
+        def capture_rgb(self, hwnd: int) -> Image.Image | None:
+            self.capture_calls += 1
+            return super().capture_rgb(hwnd)
+
+    win_pause = CountingWindowCtrl([tune_246, tune_0])
+    in_pause = RecordingInput(on_click=lambda _xy: win_pause.advance())
+    cfg_tune = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        tune_up=TuneUpConfig(
+            spend_mode="single",
+            priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
+        ),
+    )
+
+    #step_once poll -> False; _capture_tuneup_bgr poll 1 -> F8 down (paused);
+    #sleep tick 1 -> F8 released (still paused); sleep tick 2 -> F8 down (resumed!)
+    hotkey_events = [False, True, False, True]
+    idx_state = {"i": 0, "sleeps": 0, "captures_while_paused": 0}
+
+    def _hotkey_pause(vk: int) -> bool:
+        if vk != 0x77:
+            return False
+        pos = idx_state["i"]
+        return hotkey_events[pos] if pos < len(hotkey_events) else False
+
+    runner_box: list[MazeRunner] = []
+
+    def _sleep_pause(_sec: float) -> None:
+        idx_state["sleeps"] += 1
+        if runner_box and runner_box[0].paused:
+            idx_state["captures_while_paused"] = win_pause.capture_calls
+        if idx_state["i"] + 1 < len(hotkey_events):
+            idx_state["i"] += 1
+
+    def _capture_wrapper(orig_capture):
+        def _inner(hwnd: int):
+            if runner_box and runner_box[0].paused:
+                raise AssertionError("capture_rgb must not be called while paused in TUNE_UP")
+            return orig_capture(hwnd)
+        return _inner
+
+    win_pause.capture_rgb = _capture_wrapper(win_pause.capture_rgb)  # type: ignore[method-assign]
+
+    logger_p = AssistLogger(tmp_path / "logs_p")
+    try:
+        r_p = MazeRunner(
+            cfg_tune,
+            win_pause,
+            in_pause,
+            ocr_engine,
+            logger_p,
+            hotkey_checker=_hotkey_pause,
+            sleep_fn=_sleep_pause,
+        )
+        runner_box.append(r_p)
+        # Advance hotkey index right after step_once()'s initial _poll_hotkeys
+        orig_step_poll = r_p._poll_hotkeys
+
+        def _poll_advance() -> None:
+            orig_step_poll()
+            if idx_state["i"] == 0:
+                idx_state["i"] = 1
+
+        r_p._poll_hotkeys = _poll_advance  # type: ignore[method-assign]
+        res = r_p.step_once()
+        assert "Tune-up complete" in res
+        assert idx_state["sleeps"] >= 2
+        assert r_p.paused is False
+        assert TUNEUP_DONE_PT in in_pause.canonical_points
+    finally:
+        logger_p.close()
+
+    # B. F9 stop inside TUNE_UP returns "STOP" cleanly without claiming ore=-1 or clicking Done
+    win_stop = FakeWindowController([tune_246])
+    in_stop = RecordingInput()
+    stop_state = {"step_done": False}
+
+    def _hotkey_stop(vk: int) -> bool:
+        return vk == 0x78 and stop_state["step_done"]
+
+    logger_s = AssistLogger(tmp_path / "logs_s")
+    try:
+        r_s = MazeRunner(
+            cfg_tune,
+            win_stop,
+            in_stop,
+            ocr_engine,
+            logger_s,
+            hotkey_checker=_hotkey_stop,
+            sleep_fn=lambda _sec: None,
+        )
+        orig_poll_s = r_s._poll_hotkeys
+
+        def _poll_stop_after_step() -> None:
+            orig_poll_s()
+            stop_state["step_done"] = True
+
+        r_s._poll_hotkeys = _poll_stop_after_step  # type: ignore[method-assign]
+        assert r_s.step_once() == "STOP"
+        assert r_s.stopped is True
+    finally:
+        logger_s.close()
+
+    assert TUNEUP_DONE_PT not in in_stop.canonical_points
+    status_s = (tmp_path / "logs_s" / "status.log").read_text(encoding="utf-8")
+    assert "ore=-1" not in status_s.lower()
+
+
+def test_iconic_wake_failure_routes_through_capture_failed_stall(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    class IconicFailingWindowCtrl:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def find_window(self) -> WindowInfo:
+            return WindowInfo(
+                hwnd=101,
+                pid=3960,
+                title="MUV-LUV GIRLS GARDEN X",
+                iconic=True,
+                foreground=False,
+                client_size=CANONICAL_SIZE,
+            )
+
+        def wake_and_send_back(self, max_attempts: int = 3):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Window failed to render non-black")
+            raise OSError("Window handle invalid")
+
+        def capture_rgb(self, hwnd: int):
+            raise AssertionError("capture_rgb should not run when iconic wake fails")
+
+    times = iter([0.0, 65.0])
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            AppConfig(runner=RunnerConfig(stall_timeout_sec=60.0)),
+            IconicFailingWindowCtrl(),
+            RecordingInput(),
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+            monotonic_fn=lambda: next(times),
+        )
+        assert runner.step_once() == "WAIT"
+        assert runner.unknown_since == 0.0
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+    finally:
+        logger.close()
+
+    status_txt = (tmp_path / "logs" / "status.log").read_text(encoding="utf-8")
+    assert "CAPTURE_FAILED" in status_txt

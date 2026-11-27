@@ -601,9 +601,20 @@ class MazeRunner:
             return f"Tune-up dry-run ({target_desc})"
 
         def _capture_tuneup_bgr() -> np.ndarray | None:
-            self._poll_hotkeys()
-            if self.stopped:
-                return None
+            while True:
+                self._poll_hotkeys()
+                if self.stopped:
+                    self._update_panel("STOPPED")
+                    return None
+                if not self.paused:
+                    break
+                self._update_panel(ScreenState.TUNE_UP.value)
+                wait_sec = (
+                    self.cfg.window.screenshot_interval_sec
+                    if self.cfg.window.screenshot_interval_sec > 0
+                    else 0.05
+                )
+                self._sleep(wait_sec)
             rgb = self.window_ctrl.capture_rgb(hwnd)
             if rgb is None:
                 return None
@@ -612,6 +623,9 @@ class MazeRunner:
         remaining_ore = self.tuneup_spender.run_spend_session(
             hwnd, client_size, _capture_tuneup_bgr
         )
+        if self.stopped:
+            self._update_panel("STOPPED")
+            return "STOP"
         if remaining_ore >= 0:
             self.current_ore = remaining_ore
         self.logger.status(
@@ -639,7 +653,13 @@ class MazeRunner:
             return "WAIT"
 
         if info.iconic and hasattr(self.window_ctrl, "wake_and_send_back"):
-            self.window_ctrl.wake_and_send_back()
+            try:
+                self.window_ctrl.wake_and_send_back()
+            except (RuntimeError, OSError) as exc:
+                self.logger.debug(
+                    f"[Run #{self.run_num}] Iconic wake failed ({exc}) -> capture_failed stall"
+                )
+                return "STOP" if self._check_stall(now, None, "capture_failed") else "WAIT"
 
         rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
         if rgb_img is None:
