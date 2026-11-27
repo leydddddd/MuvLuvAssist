@@ -479,12 +479,63 @@ def test_session_daily_limit_zero_spillover(
         )
         assert remaining == 0
         clicked_pts = [xy for _, xy, _ in rec.clicks]
-        # Never clicked Skill Report II subtab or Daily purchase card
+        # Never click any Daily subtab or Daily purchase card when Today's Limit is 0/10
+        artifacts_idx = clicked_pts.index(TUNEUP_TAB_PTS["Artifacts"])
+        daily_phase_clicks = clicked_pts[:artifacts_idx]
+        assert not any(pt in daily_phase_clicks for pt in TUNEUP_SUBTAB_PTS)
         assert TUNEUP_SUBTAB_PTS[1] not in clicked_pts
         assert btn_daily not in clicked_pts
         assert TUNEUP_TAB_PTS["Artifacts"] in clicked_pts
         assert btn_atk in clicked_pts
         assert clicked_pts[-1] == TUNEUP_DONE_PT
+
+        # Also verify zero TUNEUP_SUBTAB_PTS clicks across whole session when spillover has no subtab
+        cfg_mining = TuneUpConfig(
+            spend_mode="single",
+            priority_queue=[
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report II",
+                    item="Aggressive Skill Report II",
+                ),
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+            ],
+        )
+        rec_mining = RecordingInput()
+        spender_mining = TuneUpSpender(cfg_mining, ocr_engine, rec_mining, logger, settle_sec=0.0)
+        m_state = {"ore": 25, "tab": "Daily"}
+
+        def on_click_mining(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_TAB_PTS["Mining"]:
+                m_state["tab"] = "Mining"
+            elif xy == (906, 512) and m_state["ore"] >= 25:
+                m_state["ore"] -= 25
+
+        rec_mining.on_click = on_click_mining
+        monkeypatch.setattr(spender_mining, "read_ore", lambda _bgr: m_state["ore"])
+        monkeypatch.setattr(spender_mining, "read_multiplier", lambda _bgr: "x1")
+        monkeypatch.setattr(
+            spender_mining,
+            "read_daily_limit",
+            lambda _bgr: (0, 10) if m_state["tab"] == "Daily" else None,
+        )
+        monkeypatch.setattr(
+            spender_mining,
+            "inspect_cards",
+            lambda _bgr: [
+                TuneUpCard(
+                    title="Mining Rate (Technical Report)",
+                    level_text="Lv8/20",
+                    button_state="action" if m_state["ore"] >= 25 else "not_enough",
+                    button_xy=(906, 512),
+                    cost=25 if m_state["ore"] >= 25 else None,
+                )
+            ],
+        )
+        assert spender_mining.run_spend_session(103, CANONICAL_SIZE, lambda: dummy) == 0
+        mining_clicks = [xy for _, xy, _ in rec_mining.clicks]
+        assert not any(pt in mining_clicks for pt in TUNEUP_SUBTAB_PTS)
+        assert mining_clicks[-1] == TUNEUP_DONE_PT
     finally:
         logger.close()
 
@@ -883,3 +934,79 @@ def test_subtab_ocr_stock_zero_and_toast_recovery(
         assert clicked[-1] == TUNEUP_DONE_PT
     finally:
         logger.close()
+
+
+def test_click_cooldown_retry_and_done_failure_logging(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class CooldownInput:
+        def __init__(self, cooldown_sec: float, outcomes: list[bool]) -> None:
+            self.cooldown_sec = cooldown_sec
+            self._outcomes = list(outcomes)
+            self.calls: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+
+        def click_client(
+            self,
+            hwnd: int,
+            canonical_xy: tuple[int, int],
+            client_size: tuple[int, int],
+        ) -> bool:
+            self.calls.append((hwnd, canonical_xy, client_size))
+            return self._outcomes.pop(0) if self._outcomes else False
+
+    dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+    # 1. Attempt 1 rejected by cooldown_sec=0.8 -> sleeps >= 0.85s -> attempt 2 succeeds
+    logger_ok = AssistLogger(tmp_path / "logs_ok")
+    try:
+        sleeps_ok: list[float] = []
+        ctrl_ok = CooldownInput(cooldown_sec=0.8, outcomes=[False, True])
+        spender_ok = TuneUpSpender(
+            TuneUpConfig(),
+            ocr_engine,
+            ctrl_ok,
+            logger_ok,
+            settle_sec=0.45,
+            sleep_fn=sleeps_ok.append,
+        )
+        monkeypatch.setattr(spender_ok, "read_ore", lambda _bgr: 0)
+        assert spender_ok.run_spend_session(700, CANONICAL_SIZE, lambda: dummy) == 0
+        assert len(ctrl_ok.calls) == 2
+        assert all(xy == TUNEUP_DONE_PT for _, xy, _ in ctrl_ok.calls)
+        assert any(delay >= 0.85 for delay in sleeps_ok)
+        ok_log = (tmp_path / "logs_ok" / "status.log").read_text(encoding="utf-8")
+        assert "Clicking Done" in ok_log
+        assert "Failed to click Done" not in ok_log
+    finally:
+        logger_ok.close()
+
+    # 2. Both attempts fail across normal finish and early exits -> logs failure, not false success
+    for case_name, cfg, ore_val, expected_ret in (
+        ("normal_queue_empty", TuneUpConfig(priority_queue=[]), 50, 50),
+        ("ore_zero", TuneUpConfig(), 0, 0),
+        ("disabled", TuneUpConfig(enabled=False), 75, 75),
+        ("ore_none", TuneUpConfig(), None, -1),
+    ):
+        log_dir = tmp_path / f"logs_{case_name}"
+        logger_fail = AssistLogger(log_dir)
+        try:
+            sleeps_fail: list[float] = []
+            ctrl_fail = CooldownInput(cooldown_sec=0.8, outcomes=[False, False])
+            spender_fail = TuneUpSpender(
+                cfg,
+                ocr_engine,
+                ctrl_fail,
+                logger_fail,
+                settle_sec=0.0,
+                sleep_fn=sleeps_fail.append,
+            )
+            monkeypatch.setattr(spender_fail, "read_ore", lambda _bgr, v=ore_val: v)
+            ret = spender_fail.run_spend_session(701, CANONICAL_SIZE, lambda: dummy)
+            assert ret == expected_ret
+            assert len(ctrl_fail.calls) == 2
+            assert any(delay >= 0.85 for delay in sleeps_fail)
+            fail_log = (log_dir / "status.log").read_text(encoding="utf-8")
+            assert "Failed to click Done" in fail_log
+            assert "Clicking Done" not in fail_log
+        finally:
+            logger_fail.close()

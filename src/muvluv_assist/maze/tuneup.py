@@ -317,8 +317,10 @@ class TuneUpSpender:
     ) -> bool:
         if self.input_ctrl.click_client(hwnd, canonical_xy, client_size):
             return True
-        if self._settle_sec > 0.0:
-            self._sleep(max(0.25, self._settle_sec))
+        cooldown_sec = float(getattr(self.input_ctrl, "cooldown_sec", 0.0) or 0.0)
+        if self._settle_sec > 0.0 or cooldown_sec > 0.0:
+            retry_wait = max(0.25, self._settle_sec, cooldown_sec + 0.05)
+            self._sleep(retry_wait)
             return self.input_ctrl.click_client(hwnd, canonical_xy, client_size)
         return False
 
@@ -493,13 +495,23 @@ class TuneUpSpender:
 
     def _finish_with_done(
         self,
-        ore: int,
+        ore: int | None,
         hwnd: int,
         client_size: tuple[int, int],
+        reason: str | None = None,
+        return_value: int | None = None,
     ) -> int:
-        self.logger.status(f"[Tune-up | Ore: {ore}] Clicking Done")
-        self._click(hwnd, TUNEUP_DONE_PT, client_size)
-        return ore
+        ore_label = "?" if ore is None else str(ore)
+        prefix = reason or f"[Tune-up | Ore: {ore_label}]"
+        if self._click(hwnd, TUNEUP_DONE_PT, client_size):
+            self.logger.status(f"{prefix} Clicking Done")
+        else:
+            self.logger.status(
+                f"{prefix} Failed to click Done (suppressed by input cooldown)"
+            )
+        if return_value is not None:
+            return return_value
+        return ore if ore is not None else 0
 
     def run_spend_session(
         self,
@@ -514,19 +526,31 @@ class TuneUpSpender:
 
         ore = self.read_ore(frame)
         if not self.cfg.enabled:
-            self.logger.status("[Tune-up] Disabled in config -> Clicking Done")
-            self._click(hwnd, TUNEUP_DONE_PT, client_size)
-            return ore if ore is not None else 0
+            return self._finish_with_done(
+                ore,
+                hwnd,
+                client_size,
+                reason="[Tune-up] Disabled in config ->",
+                return_value=ore if ore is not None else 0,
+            )
 
         if ore is None:
-            self.logger.status("[Tune-up] Failed to read Ore balance -> Clicking Done")
-            self._click(hwnd, TUNEUP_DONE_PT, client_size)
-            return -1
+            return self._finish_with_done(
+                None,
+                hwnd,
+                client_size,
+                reason="[Tune-up] Failed to read Ore balance ->",
+                return_value=-1,
+            )
 
         if ore <= 0:
-            self.logger.status("[Tune-up | Ore: 0] Ore=0, skipping Tune-up -> Clicking Done")
-            self._click(hwnd, TUNEUP_DONE_PT, client_size)
-            return 0
+            return self._finish_with_done(
+                0,
+                hwnd,
+                client_size,
+                reason="[Tune-up | Ore: 0] Ore=0, skipping Tune-up ->",
+                return_value=0,
+            )
 
         assumed_tab: str | None = _detect_active_tab(frame)
         assumed_subtab: str | None = None
@@ -565,13 +589,6 @@ class TuneUpSpender:
             if tab_changed:
                 assumed_subtab = None
 
-            if rule.sub_tab is not None:
-                frame, assumed_subtab = self._navigate_subtab(
-                    rule.sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
-                )
-                if frame is None:
-                    return -1
-
             if canonical_tab == "Daily":
                 limit = self.read_daily_limit(frame)
                 if limit is not None and limit[0] <= 0:
@@ -580,6 +597,13 @@ class TuneUpSpender:
                         f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} -> skipping Daily rules"
                     )
                     continue
+
+            if rule.sub_tab is not None:
+                frame, assumed_subtab = self._navigate_subtab(
+                    rule.sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
+                )
+                if frame is None:
+                    return -1
 
             effective_mode = rule.spend_mode if rule.spend_mode is not None else self.cfg.spend_mode
             target_mult = self._mode_to_label(effective_mode)
