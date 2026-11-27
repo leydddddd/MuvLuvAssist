@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -115,6 +116,33 @@ def _parse_search_area(prog_text: str) -> int | None:
     return parse_int(stripped_ratio)
 
 
+def _classify_victory_banner(
+    bgr: np.ndarray,
+    read_text_cached: Callable[[Box], str],
+) -> ScreenObservation | None:
+    if not has_pink_cta_bottom_right(bgr):
+        return None
+    victory_banner = read_text_cached(_VICTORY_BANNER_BOX)
+    if _VICTORY_RE.search(victory_banner.upper()):
+        return ScreenObservation(state=ScreenState.VICTORY, header_text=victory_banner)
+    return None
+
+
+def _classify_banner_state(
+    bgr: np.ndarray,
+    read_text_cached: Callable[[Box], str],
+) -> ScreenObservation | None:
+    """Check full-width victory/defeat banners before falling back to EVENT or UNKNOWN."""
+    victory_obs = _classify_victory_banner(bgr, read_text_cached)
+    if victory_obs is not None:
+        return victory_obs
+
+    defeat_banner = read_text_cached(_DEFEAT_CENTER_BOX)
+    if _has_defeat_keyword(defeat_banner.upper()):
+        return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_banner)
+    return None
+
+
 def classify_screen(
     bgr: np.ndarray,
     ocr: OcrEngine,
@@ -211,12 +239,15 @@ def classify_screen(
             choice1 = read_text_cached(EVENT_CHOICE_BOXES[0])
             if "rest" in choice1.lower():
                 return ScreenObservation(state=ScreenState.REST, header_text=choice1)
+        # Guard against dark-backed DEFEAT/VICTORY banners shadowing EVENT.
+        banner_obs = _classify_banner_state(bgr, read_text_cached)
+        if banner_obs is not None:
+            return banner_obs
         return ScreenObservation(state=ScreenState.EVENT, header_text=split_title)
 
-    if has_pink_cta_bottom_right(bgr):
-        victory_banner = read_text_cached(_VICTORY_BANNER_BOX)
-        if _VICTORY_RE.search(victory_banner.upper()):
-            return ScreenObservation(state=ScreenState.VICTORY, header_text=victory_banner)
+    victory_obs = _classify_victory_banner(bgr, read_text_cached)
+    if victory_obs is not None:
+        return victory_obs
 
     if "transmission" in read_text_cached(_SHOP_TRANSMISSION_BOX).lower():
         return ScreenObservation(
@@ -241,9 +272,9 @@ def classify_screen(
             header_text=support_title,
         )
 
-    defeat_banner = read_text_cached(_DEFEAT_CENTER_BOX)
-    if _has_defeat_keyword(defeat_banner.upper()):
-        return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_banner)
+    banner_obs = _classify_banner_state(bgr, read_text_cached)
+    if banner_obs is not None:
+        return banner_obs
 
     combat_hdr = read_text_cached(_COMBAT_TOP_BOX)
     if "TURN" in combat_hdr.upper() or "QUEST" in combat_hdr.upper():

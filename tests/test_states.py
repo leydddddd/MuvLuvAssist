@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import cv2
@@ -20,11 +21,17 @@ from muvluv_assist.vision.roi import (
 
 
 def _find_capture_dir() -> Path:
+    found_explore = False
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "explore_captures" / "run_20261127_083507"
-        if candidate.is_dir():
-            return candidate
-    raise AssertionError("Could not locate explore_captures/run_20261127_083507")
+        explore_dir = parent / "explore_captures"
+        if explore_dir.is_dir():
+            found_explore = True
+            candidate = explore_dir / "run_20261127_083507"
+            if candidate.is_dir():
+                return candidate
+    if not found_explore:
+        pytest.skip("local explore_captures/ folder is absent")
+    raise AssertionError("explore_captures/ exists but run_20261127_083507 is missing")
 
 
 def _load_frame(prefix: str) -> np.ndarray:
@@ -58,7 +65,22 @@ def test_parse_helpers_and_ocr_validation(ocr_engine: OcrEngine):
     assert ocr_engine.read_int(blank) is None
 
 
-def test_ocr_engine_reads_tiny_upscaled_crop_and_real_crops(ocr_engine: OcrEngine):
+def test_find_capture_dir_skips_when_explore_captures_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    fake_test_file = tmp_path / "tests" / "test_states.py"
+    fake_test_file.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys.modules[__name__], "__file__", str(fake_test_file))
+
+    with pytest.raises(pytest.skip.Exception, match="explore_captures"):
+        _find_capture_dir()
+
+    (tmp_path / "explore_captures").mkdir()
+    with pytest.raises(AssertionError, match="run_20261127_083507"):
+        _find_capture_dir()
+
+
+def test_ocr_engine_reads_tiny_upscaled_crop(ocr_engine: OcrEngine):
     # Tiny 24px-tall synthetic label triggers the <40px 2x upscale path.
     img = Image.new("RGB", (180, 24), (245, 245, 245))
     draw = ImageDraw.Draw(img)
@@ -72,6 +94,8 @@ def test_ocr_engine_reads_tiny_upscaled_crop_and_real_crops(ocr_engine: OcrEngin
     assert 0 <= lines[0].box.y1 < lines[0].box.y2 <= 24
     assert ocr_engine.read_int(tiny_bgr) == 209
 
+
+def test_ocr_engine_reads_real_crops(ocr_engine: OcrEngine):
     f0007 = _load_frame("frame_0007")
     assert ocr_engine.read_int(crop_canonical(f0007, START_AREA_DIGITS_BOX)) == 20
 
@@ -80,6 +104,32 @@ def test_ocr_engine_reads_tiny_upscaled_crop_and_real_crops(ocr_engine: OcrEngin
 
     f0063 = _load_frame("frame_0063")
     assert parse_ratio(ocr_engine.read_text(crop_canonical(f0063, PROGRESS_BOX))) == "2/5"
+
+
+def test_dark_backed_defeat_and_victory_with_pink_cta_not_shadowed_by_event(
+    ocr_engine: OcrEngine,
+):
+    font_lg = ImageFont.load_default(size=96)
+    font_sm = ImageFont.load_default(size=44)
+
+    for title, subtitle, cta, expected in (
+        ("DEFEAT", "Operation Failed", "Retire", ScreenState.DEFEAT),
+        ("VICTORY", "Area Cleared", "Next", ScreenState.VICTORY),
+    ):
+        # Solid dark backdrop (#0c0c0c) in top-right (_SPLIT_DARK_BOX) + banner below y=115
+        # + full-coverage pink button in BOTTOM_RIGHT_CTA_BOX (1530, 800, 1845, 985).
+        img = Image.new("RGB", (1920, 1013), (12, 12, 12))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((420, 180, 1500, 470), fill=(68, 24, 38), outline=(235, 220, 225), width=4)
+        draw.text((710, 210), title, fill=(255, 240, 240), font=font_lg)
+        draw.text((710, 345), subtitle, fill=(235, 205, 210), font=font_sm)
+        draw.rectangle((220, 540, 1450, 820), fill=(210, 220, 235), outline=(90, 140, 200), width=3)
+        draw.rectangle((1540, 830, 1835, 970), fill=(250, 70, 145))
+        draw.text((1635, 875), cta, fill=(255, 255, 255), font=font_sm)
+        bgr = pil_to_bgr(img)
+
+        obs = classify_screen(bgr, ocr_engine)
+        assert obs.state == expected, f"Expected {expected} for {title}, got {obs}"
 
 
 def test_synthetic_defeat_and_unknown_and_transition(ocr_engine: OcrEngine):
