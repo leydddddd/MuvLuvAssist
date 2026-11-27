@@ -28,11 +28,16 @@ from muvluv_assist.maze.tuneup import (
     _detect_active_tab,
     _match_card_rule,
 )
-from muvluv_assist.vision.matcher import has_pink_cta_bottom_right, has_skip_button
+from muvluv_assist.vision.matcher import (
+    classify_button_color,
+    has_pink_cta_bottom_right,
+    has_skip_button,
+)
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import (
     BOTTOM_NAV_QUEST_PT,
     COMBAT_SKIP_BOX,
+    EVENT_CHOICE_BOXES,
     LOBBY_ARROW_LEFT_PT,
     LOBBY_ARROW_RIGHT_PT,
     LOBBY_PREPARE_PT,
@@ -148,6 +153,8 @@ class MazeRunner:
         self._combat_wait_logged: bool = False
         self._unknown_wait_logged: bool = False
         self._empty_route_polls: int = 0
+        self._last_action_key: tuple[ScreenState, str] | None = None
+        self._same_action_count: int = 0
 
     def _area_str(self) -> str:
         return f"{self.current_area:03d}" if self.current_area is not None else "???"
@@ -509,16 +516,27 @@ class MazeRunner:
 
     def _handle_rest(
         self,
+        bgr: np.ndarray,
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
         self._last_min_hp_pct = None
-        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
-            return "WAIT"
-        self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Rest -> clicking Next"
-        )
-        return "Rest -> Next"
+        if has_pink_cta_bottom_right(bgr):
+            if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Rest -> clicking Next"
+            )
+            return "Rest -> Next"
+        if classify_button_color(bgr, EVENT_CHOICE_BOXES[0]) == "white":
+            choice_xy = EVENT_CHOICE_BOXES[0].center
+            if not self._click(hwnd, choice_xy, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Rest -> clicking Rest"
+            )
+            return "Rest -> Rest"
+        return "WAIT"
 
     def _handle_shop(
         self,
@@ -720,7 +738,7 @@ class MazeRunner:
             ScreenState.SELECT_RELIC: lambda: self._handle_select_relic(bgr, info.hwnd, client_size),
             ScreenState.SELECT_ROUTE: lambda: self._handle_select_route(bgr, info.hwnd, client_size),
             ScreenState.EVENT: lambda: self._handle_event(bgr, info.hwnd, client_size),
-            ScreenState.REST: lambda: self._handle_rest(info.hwnd, client_size),
+            ScreenState.REST: lambda: self._handle_rest(bgr, info.hwnd, client_size),
             ScreenState.SHOP: lambda: self._handle_shop(obs, bgr, info.hwnd, client_size),
             ScreenState.SUPPORT_TYPE: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
             ScreenState.SUPPORT_LIST: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
@@ -728,7 +746,38 @@ class MazeRunner:
             ScreenState.SEARCH_RESULTS: lambda: self._handle_search_results(info.hwnd, client_size),
             ScreenState.TUNE_UP: lambda: self._handle_tune_up(bgr, info.hwnd, client_size),
         }
-        return handlers[obs.state]()
+        action_result = handlers[obs.state]()
+        if action_result in ("WAIT", "STOP", "PAUSED") or obs.state in (
+            ScreenState.COMBAT,
+            ScreenState.TUNE_UP,
+        ):
+            self._last_action_key = None
+            self._same_action_count = 0
+            return action_result
+
+        if obs.state == ScreenState.LOBBY and action_result.startswith("Adjust area"):
+            self._last_action_key = None
+            self._same_action_count = 0
+            return action_result
+
+        key = (obs.state, action_result)
+        if key == self._last_action_key:
+            self._same_action_count += 1
+        else:
+            self._last_action_key = key
+            self._same_action_count = 1
+
+        if self._same_action_count >= 25:
+            stall_path = self.logger.save_stall_frame(
+                rgb_img, f"stuck_{obs.state.value.lower()}"
+            )
+            self.logger.status(
+                f"[Run #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                f"25x (saved {stall_path.name}) -> stopping"
+            )
+            self.stopped = True
+            return "STOP"
+        return action_result
 
     def run_loop(self, max_steps: int | None = None) -> int:
         """Run the Maze Dive FSM until stopped, `max_runs`, or `max_steps` is reached."""

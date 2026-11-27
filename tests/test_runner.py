@@ -1235,3 +1235,56 @@ def test_empty_route_polls_resets_on_leaving_select_route(
         logger.close()
 
     assert input_ctrl.canonical_points == [(1720, 935), ROUTE_SELECT_BTN_PT]
+
+
+def test_rest_two_phase_and_repeated_action_stall_guard(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from muvluv_assist.vision.roi import EVENT_CHOICE_BOXES
+
+    capture_dir = _find_capture_dir()
+    rest_choice = Image.open(capture_dir / "frame_0191_083823_306.png").convert("RGB")
+    rest_next = Image.open(capture_dir / "frame_0194_083825_454.png").convert("RGB")
+
+    win_ctrl = FakeWindowController([rest_choice, rest_next])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(window=WindowConfig(screenshot_interval_sec=0.0))
+
+    logger = AssistLogger(tmp_path / "logs1")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Rest -> Rest"
+        assert runner.step_once() == "Rest -> Next"
+    finally:
+        logger.close()
+
+    assert input_ctrl.canonical_points == [EVENT_CHOICE_BOXES[0].center, (1720, 935)]
+
+    # Verify repeated identical non-combat action stops cleanly after 25 repeats and saves a stall PNG.
+    stuck_win = FakeWindowController([rest_choice] * 30)
+    stuck_input = RecordingInput()
+    logger2 = AssistLogger(tmp_path / "logs2")
+    try:
+        runner2 = MazeRunner(
+            cfg,
+            stuck_win,
+            stuck_input,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        runner2.run_loop(max_steps=40)
+        assert runner2.stopped is True
+        assert len(stuck_input.canonical_points) == 25
+        assert list((tmp_path / "logs2" / "stalls").glob("*_stuck_rest.png"))
+    finally:
+        logger2.close()
