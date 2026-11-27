@@ -115,6 +115,7 @@ def test_dark_backed_defeat_and_victory_with_pink_cta_not_shadowed_by_event(
     for title, subtitle, cta, expected in (
         ("DEFEAT", "Operation Failed", "Retire", ScreenState.DEFEAT),
         ("VICTORY", "Area Cleared", "Next", ScreenState.VICTORY),
+        ("CTORY", "Area Cleared", "Next", ScreenState.VICTORY),
     ):
         # Solid dark backdrop (#0c0c0c) in top-right (_SPLIT_DARK_BOX) + banner below y=115
         # + full-coverage pink button in BOTTOM_RIGHT_CTA_BOX (1530, 800, 1845, 985).
