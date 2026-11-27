@@ -1,0 +1,756 @@
+"""Mandatory post-Maze Tune-up priority spender, multiplier cycler, and card parser."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import re
+import time
+from typing import Literal
+
+import numpy as np
+
+from muvluv_assist.config import TuneUpConfig, TuneUpRule
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.vision.matcher import classify_button_color, is_transition_frame
+from muvluv_assist.vision.ocr import OcrEngine, parse_int, parse_ratio
+from muvluv_assist.vision.roi import (
+    ORE_PILL_BOX,
+    TUNEUP_CARD_SLOTS,
+    TUNEUP_DAILY_LIMIT_BOX,
+    TUNEUP_DONE_PT,
+    TUNEUP_MULT_CYCLE_PT,
+    TUNEUP_MULT_TEXT_BOX,
+    TUNEUP_SUBTAB_PTS,
+    TUNEUP_TAB_PTS,
+    Box,
+    crop_canonical,
+)
+from muvluv_assist.win32.input import InputController
+
+ButtonState = Literal["action", "lvmax", "not_enough", "disabled"]
+
+# Secondary canonical sub-ROIs relative to 1920x1013 Tune-up screen / card slots.
+_TAB_HALF_W = 80
+_TAB_HALF_H = 35
+_SUBTAB_HALF_W = 105
+_SUBTAB_HALF_H = 28
+_TOAST_LEFT_MARGIN_BOX = Box(210, 460, 325, 540)
+
+_MULT_TOKEN_RE = re.compile(r"(?:[xX\u00d7\u2715]\s*\d+|\bmax\b)", re.IGNORECASE)
+
+_TAB_ALIASES: dict[str, str] = {
+    "daily": "Daily",
+    "type gear": "Type Gear",
+    "type_gear": "Type Gear",
+    "typegear": "Type Gear",
+    "mining": "Mining",
+    "artifacts": "Artifacts",
+    "artifact": "Artifacts",
+}
+
+_KNOWN_SUBTAB_INDEX: dict[str, int] = {
+    "skill report i": 0,
+    "skill report ii": 1,
+    "disk": 2,
+    "unit": 3,
+    "physical": 0,
+    "en": 1,
+    "agile": 2,
+}
+
+
+@dataclass(frozen=True)
+class TuneUpCard:
+    """Parsed state and action button metadata for a single Tune-up item card."""
+
+    title: str
+    level_text: str
+    button_state: ButtonState
+    button_xy: tuple[int, int]
+    cost: int | None
+
+
+def _validate_bgr(bgr: np.ndarray) -> np.ndarray:
+    if bgr.ndim != 3 or bgr.shape[0] <= 0 or bgr.shape[1] <= 0 or bgr.shape[2] < 3:
+        raise ValueError(f"Expected HxWx3 BGR image, got shape {bgr.shape!r}")
+    return bgr[:, :, :3] if bgr.shape[2] > 3 else bgr
+
+
+def _normalize_multiplier(raw: str) -> str:
+    cleaned = raw.replace("\u00d7", "x").replace("\u2715", "x").strip()
+    match = _MULT_TOKEN_RE.search(cleaned)
+    token = match.group(0) if match is not None else cleaned
+    token = re.sub(r"\s+", "", token)
+    if not token:
+        return ""
+    if re.fullmatch(r"[xX](\d+)", token):
+        return "x" + token[1:]
+    if re.fullmatch(r"\d+", token):
+        return "x" + token
+    if token.lower() == "max":
+        return "Max"
+    return token
+
+
+def _multiplier_matches(current: str, target: str) -> bool:
+    norm_cur = _normalize_multiplier(current).lower()
+    norm_tgt = _normalize_multiplier(target).lower()
+    return bool(norm_cur) and norm_cur == norm_tgt
+
+
+def _normalize_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _normalize_subtab(text: str) -> str:
+    collapsed = _normalize_text(text)
+    collapsed = re.sub(r"(?<=\s)(?:il|li|ll|11)$", "ii", collapsed)
+    collapsed = re.sub(r"(?<=\s)[l1]$", "i", collapsed)
+    return collapsed
+
+
+def _canonical_tab_name(tab: str) -> str | None:
+    return _TAB_ALIASES.get(_normalize_text(tab))
+
+
+def _has_white_card_header(title_crop: np.ndarray) -> bool:
+    white_mask = (
+        (title_crop[:, :, 0] > 235)
+        & (title_crop[:, :, 1] > 235)
+        & (title_crop[:, :, 2] > 235)
+    )
+    return float(white_mask.mean()) >= 0.30
+
+
+def _is_cyan_under_toast(btn_crop: np.ndarray) -> bool:
+    b = btn_crop[:, :, 0].astype(np.int16)
+    g = btn_crop[:, :, 1].astype(np.int16)
+    r = btn_crop[:, :, 2].astype(np.int16)
+    mask = (b > 130) & (g > 85) & (r >= 85) & (r <= 175) & ((b - g) > 30) & ((b - r) >= 5)
+    return float(mask.mean()) >= 0.30
+
+
+def _is_active_subtab(crop: np.ndarray) -> bool:
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    mask = (b > 180) & (g > 130) & (r < 140) & ((b - r) > 80)
+    return float(mask.mean()) >= 0.30
+
+
+def _has_insufficient_ore_toast(bgr: np.ndarray) -> bool:
+    crop = crop_canonical(bgr, _TOAST_LEFT_MARGIN_BOX)
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    mask = (r > 170) & (b > 120) & ((r - g) > 50)
+    return float(mask.mean()) >= 0.40
+
+
+def _detect_active_tab(bgr: np.ndarray) -> str | None:
+    for tab_name, (tx, ty) in TUNEUP_TAB_PTS.items():
+        box = Box(tx - _TAB_HALF_W, ty - _TAB_HALF_H, tx + _TAB_HALF_W, ty + _TAB_HALF_H)
+        if classify_button_color(bgr, box) == "cyan":
+            return tab_name
+    return None
+
+
+def _match_card_rule(cards: list[TuneUpCard], item_name: str) -> TuneUpCard | None:
+    target = _normalize_text(item_name)
+    if not target:
+        return None
+    for card in cards:
+        if _normalize_text(card.title) == target:
+            return card
+    for card in cards:
+        title = _normalize_text(card.title)
+        if title and (target in title or title in target):
+            return card
+    return None
+
+
+class TuneUpSpender:
+    """Navigates Tune-up tabs, toggles multipliers, and spends Ore by priority."""
+
+    def __init__(
+        self,
+        cfg: TuneUpConfig,
+        ocr: OcrEngine,
+        input_ctrl: InputController,
+        logger: AssistLogger,
+        settle_sec: float = 0.45,
+        toast_wait_sec: float = 0.9,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.cfg = cfg
+        self.ocr = ocr
+        self.input_ctrl = input_ctrl
+        self.logger = logger
+        self._settle_sec = max(0.0, float(settle_sec))
+        self._toast_wait_sec = max(0.0, float(toast_wait_sec))
+        self._sleep = sleep_fn
+        self._last_capture: np.ndarray | None = None
+
+    def read_ore(self, bgr: np.ndarray) -> int | None:
+        """Read the current Tatsumiya Ore balance from the top-right pill."""
+        img = _validate_bgr(bgr)
+        return self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
+
+    def read_multiplier(self, bgr: np.ndarray) -> str:
+        """Read and normalize the active Multiplier pill label (`x1`, `x10`, `Max`, etc.)."""
+        img = _validate_bgr(bgr)
+        raw = self.ocr.read_text(crop_canonical(img, TUNEUP_MULT_TEXT_BOX))
+        return _normalize_multiplier(raw)
+
+    def read_daily_limit(self, bgr: np.ndarray) -> tuple[int, int] | None:
+        """Read `Today's Limit: X/Y` from the Daily footer, or `None` if absent."""
+        img = _validate_bgr(bgr)
+        raw = self.ocr.read_text(crop_canonical(img, TUNEUP_DAILY_LIMIT_BOX))
+        ratio = parse_ratio(raw)
+        if ratio is None:
+            return None
+        left_str, right_str = ratio.split("/", maxsplit=1)
+        return (int(left_str), int(right_str))
+
+    def _read_card_cost(
+        self,
+        bgr: np.ndarray,
+        cost_box: Box,
+        btn_text: str,
+    ) -> int | None:
+        cost = self.ocr.read_int(crop_canonical(bgr, cost_box))
+        if cost is not None:
+            return cost
+        return parse_int(btn_text)
+
+    def _classify_card_button(
+        self,
+        bgr: np.ndarray,
+        btn_box: Box,
+        cost_box: Box,
+        level_text: str,
+    ) -> tuple[ButtonState, int | None]:
+        btn_crop = crop_canonical(bgr, btn_box)
+        btn_color = classify_button_color(bgr, btn_box)
+        btn_text = self.ocr.read_text(btn_crop).strip()
+        btn_lower = btn_text.lower()
+
+        if btn_color == "orange" or "lvmax" in btn_lower or "lv max" in btn_lower:
+            return ("lvmax", None)
+
+        if btn_color == "disabled":
+            return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
+
+        if (
+            btn_color == "cyan"
+            or "enough" in btn_lower
+            or "material" in btn_lower
+            or _is_cyan_under_toast(btn_crop)
+        ):
+            return ("not_enough", None)
+
+        lvl_lower = level_text.lower()
+        if "stock" in lvl_lower and parse_int(level_text) == 0:
+            return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
+
+        if (
+            btn_color == "pink"
+            or "power-up" in btn_lower
+            or "power up" in btn_lower
+            or "purchase" in btn_lower
+        ):
+            return ("action", self._read_card_cost(bgr, cost_box, btn_text))
+
+        return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
+
+    def inspect_cards(self, bgr: np.ndarray) -> list[TuneUpCard]:
+        """Inspect visible Tune-up cards across the 6 canonical card slots."""
+        img = _validate_bgr(bgr)
+        cards: list[TuneUpCard] = []
+        for slot in TUNEUP_CARD_SLOTS:
+            title_box = Box(slot.x1 + 170, slot.y1 + 8, slot.x2 - 15, slot.y1 + 58)
+            title_crop = crop_canonical(img, title_box)
+            if not _has_white_card_header(title_crop):
+                continue
+
+            title = self.ocr.read_text(title_crop).strip()
+            if not title:
+                title = self.ocr.read_text(title_crop, enhance=False).strip()
+            if not title:
+                continue
+
+            lvl_box = Box(slot.x1 + 170, slot.y1 + 52, slot.x1 + 430, slot.y1 + 98)
+            btn_box = Box(slot.x1 + 435, slot.y1 + 52, slot.x2 - 12, slot.y2 - 14)
+            cost_box = Box(slot.x1 + 490, slot.y1 + 106, slot.x2 - 22, slot.y2 - 20)
+
+            level_text = self.ocr.read_text(crop_canonical(img, lvl_box)).strip()
+            button_state, cost = self._classify_card_button(
+                img, btn_box, cost_box, level_text
+            )
+            cards.append(
+                TuneUpCard(
+                    title=title,
+                    level_text=level_text,
+                    button_state=button_state,
+                    button_xy=btn_box.center,
+                    cost=cost,
+                )
+            )
+        return cards
+
+    def _mode_to_label(self, spend_mode: str) -> str:
+        mode = spend_mode.strip().lower()
+        if mode == "single":
+            return "x1"
+        if mode == "multiple":
+            return self.cfg.multiple_label
+        if mode == "maximal":
+            return self.cfg.maximal_label
+        return "x1"
+
+    def _click(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        if self.input_ctrl.click_client(hwnd, canonical_xy, client_size):
+            return True
+        if self._settle_sec > 0.0:
+            self._sleep(max(0.25, self._settle_sec))
+            return self.input_ctrl.click_client(hwnd, canonical_xy, client_size)
+        return False
+
+    def _capture(self, capture_fn: Callable[[], np.ndarray | None]) -> np.ndarray | None:
+        frame = capture_fn()
+        if frame is None:
+            return None
+        if (
+            self._settle_sec > 0.0
+            and is_transition_frame(frame)
+            and self.read_ore(frame) is None
+        ):
+            self._sleep(self._settle_sec)
+            frame = capture_fn()
+        if frame is not None:
+            self._last_capture = frame
+        return frame
+
+    def _click_and_capture(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+    ) -> tuple[bool, np.ndarray | None]:
+        if not self._click(hwnd, canonical_xy, client_size):
+            return (False, None)
+        if self._settle_sec > 0.0:
+            self._sleep(self._settle_sec)
+        return (True, self._capture(capture_fn))
+
+    def ensure_multiplier(
+        self,
+        target_label: str,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+        max_cycles: int = 6,
+    ) -> bool:
+        """Cycle the Multiplier pill until `target_label` matches or `max_cycles` is reached."""
+        frame = self._capture(capture_fn)
+        if frame is None:
+            return False
+
+        current = self.read_multiplier(frame)
+        if _multiplier_matches(current, target_label):
+            return True
+
+        for cycle in range(max_cycles):
+            self.logger.debug(
+                f"[Tune-up] Multiplier {current or '?'} != {target_label}; "
+                f"cycling ({cycle + 1}/{max_cycles})"
+            )
+            clicked, frame = self._click_and_capture(
+                hwnd, TUNEUP_MULT_CYCLE_PT, client_size, capture_fn
+            )
+            if not clicked or frame is None:
+                return False
+            current = self.read_multiplier(frame)
+            if _multiplier_matches(current, target_label):
+                return True
+
+        self.logger.status(
+            f"[Tune-up] Could not match Multiplier '{target_label}' after "
+            f"{max_cycles} cycles (last={current or '?'})"
+        )
+        return False
+
+    def _navigate_tab(
+        self,
+        tab_name: str,
+        frame: np.ndarray,
+        assumed_tab: str | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+    ) -> tuple[np.ndarray | None, str | None, bool]:
+        canonical_tab = _canonical_tab_name(tab_name)
+        if canonical_tab is None or canonical_tab not in TUNEUP_TAB_PTS:
+            self.logger.debug(f"[Tune-up] Unknown tab {tab_name!r}; skipping rule")
+            return (frame, assumed_tab, False)
+
+        detected_tab = _detect_active_tab(frame)
+        current_tab = detected_tab if detected_tab is not None else assumed_tab
+        if current_tab == canonical_tab:
+            return (frame, canonical_tab, False)
+
+        tab_xy = TUNEUP_TAB_PTS[canonical_tab]
+        for _attempt in range(2):
+            self.logger.debug(f"[Tune-up] Selecting tab '{canonical_tab}' at {tab_xy}")
+            clicked, next_frame = self._click_and_capture(
+                hwnd, tab_xy, client_size, capture_fn
+            )
+            if not clicked:
+                return (frame, current_tab, False)
+            if next_frame is None:
+                return (None, canonical_tab, True)
+            frame = next_frame
+            detected_after = _detect_active_tab(frame)
+            if detected_after is None or detected_after == canonical_tab:
+                return (frame, canonical_tab, True)
+
+        return (frame, _detect_active_tab(frame) or canonical_tab, True)
+
+    def _navigate_subtab(
+        self,
+        sub_tab: str | None,
+        frame: np.ndarray,
+        assumed_subtab: str | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+    ) -> tuple[np.ndarray | None, str | None]:
+        if sub_tab is None or not sub_tab.strip():
+            return (frame, assumed_subtab)
+
+        target_norm = _normalize_subtab(sub_tab)
+        labels: list[tuple[int, str, np.ndarray]] = []
+        for idx, (sx, sy) in enumerate(TUNEUP_SUBTAB_PTS):
+            box = Box(
+                sx - _SUBTAB_HALF_W,
+                sy - _SUBTAB_HALF_H,
+                sx + _SUBTAB_HALF_W,
+                sy + _SUBTAB_HALF_H,
+            )
+            crop = crop_canonical(frame, box)
+            labels.append((idx, self.ocr.read_text(crop).strip(), crop))
+
+        target_xy: tuple[int, int] | None = None
+        for idx, label, crop in labels:
+            if label and _normalize_subtab(label) == target_norm:
+                if _is_active_subtab(crop):
+                    return (frame, target_norm)
+                target_xy = TUNEUP_SUBTAB_PTS[idx]
+                break
+
+        # Fallback only when all sub-tab crops are empty (e.g. minimal synthetic frames).
+        if target_xy is None and all(not label for _, label, _ in labels):
+            if assumed_subtab == target_norm:
+                return (frame, assumed_subtab)
+            fallback_idx = _KNOWN_SUBTAB_INDEX.get(target_norm)
+            if fallback_idx is not None:
+                target_xy = TUNEUP_SUBTAB_PTS[fallback_idx]
+
+        if target_xy is None:
+            return (frame, assumed_subtab)
+
+        self.logger.debug(f"[Tune-up] Selecting sub-tab '{sub_tab}' at {target_xy}")
+        clicked, next_frame = self._click_and_capture(
+            hwnd, target_xy, client_size, capture_fn
+        )
+        if not clicked:
+            return (frame, target_norm)
+        return (next_frame, target_norm)
+
+    def _ensure_rule_multiplier(
+        self,
+        target_label: str,
+        frame: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+    ) -> tuple[bool, np.ndarray | None]:
+        current = self.read_multiplier(frame)
+        if _multiplier_matches(current, target_label):
+            return (True, frame)
+
+        self._last_capture = None
+        ok = self.ensure_multiplier(target_label, hwnd, client_size, capture_fn)
+        updated_frame = self._last_capture if self._last_capture is not None else frame
+        return (ok, updated_frame)
+
+    def _finish_with_done(
+        self,
+        ore: int,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> int:
+        self.logger.status(f"[Tune-up | Ore: {ore}] Clicking Done")
+        self._click(hwnd, TUNEUP_DONE_PT, client_size)
+        return ore
+
+    def run_spend_session(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+    ) -> int:
+        """Execute priority Tune-up spending until Ore hits 0 or queue completes, then click Done."""
+        frame = self._capture(capture_fn)
+        if frame is None:
+            return -1
+
+        ore = self.read_ore(frame)
+        if not self.cfg.enabled:
+            self.logger.status("[Tune-up] Disabled in config -> Clicking Done")
+            self._click(hwnd, TUNEUP_DONE_PT, client_size)
+            return ore if ore is not None else 0
+
+        if ore is None:
+            self.logger.status("[Tune-up] Failed to read Ore balance -> Clicking Done")
+            self._click(hwnd, TUNEUP_DONE_PT, client_size)
+            return -1
+
+        if ore <= 0:
+            self.logger.status("[Tune-up | Ore: 0] Ore=0, skipping Tune-up -> Clicking Done")
+            self._click(hwnd, TUNEUP_DONE_PT, client_size)
+            return 0
+
+        assumed_tab: str | None = _detect_active_tab(frame)
+        assumed_subtab: str | None = None
+        daily_exhausted = False
+        session_lvmax: set[tuple[str, str, str]] = set()
+
+        for rule in self.cfg.priority_queue:
+            if ore <= 0:
+                break
+
+            canonical_tab = _canonical_tab_name(rule.tab)
+            if canonical_tab is None:
+                self.logger.debug(f"[Tune-up] Skipping unknown tab {rule.tab!r}")
+                continue
+
+            rule_key = (
+                canonical_tab.lower(),
+                (rule.sub_tab or "").strip().lower(),
+                _normalize_text(rule.item),
+            )
+            if rule_key in session_lvmax:
+                self.logger.debug(f"[Tune-up] Skipping cached LvMAX item {rule.item!r}")
+                continue
+
+            if canonical_tab == "Daily" and daily_exhausted:
+                self.logger.debug(
+                    f"[Tune-up] Skipping Daily rule {rule.item!r} (Today's Limit exhausted)"
+                )
+                continue
+
+            frame, assumed_tab, tab_changed = self._navigate_tab(
+                canonical_tab, frame, assumed_tab, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return -1
+            if tab_changed:
+                assumed_subtab = None
+
+            if rule.sub_tab is not None:
+                frame, assumed_subtab = self._navigate_subtab(
+                    rule.sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
+                )
+                if frame is None:
+                    return -1
+
+            if canonical_tab == "Daily":
+                limit = self.read_daily_limit(frame)
+                if limit is not None and limit[0] <= 0:
+                    daily_exhausted = True
+                    self.logger.status(
+                        f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} -> skipping Daily rules"
+                    )
+                    continue
+
+            effective_mode = rule.spend_mode if rule.spend_mode is not None else self.cfg.spend_mode
+            target_mult = self._mode_to_label(effective_mode)
+            mult_ok, frame = self._ensure_rule_multiplier(
+                target_mult, frame, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return -1
+            if not mult_ok:
+                if effective_mode != "single" and self.cfg.step_down_to_x1:
+                    mult_ok, frame = self._ensure_rule_multiplier(
+                        "x1", frame, hwnd, client_size, capture_fn
+                    )
+                    if frame is None:
+                        return -1
+                if not mult_ok:
+                    continue
+
+            ore = self._spend_rule_loop(
+                rule=rule,
+                rule_key=rule_key,
+                canonical_tab=canonical_tab,
+                target_mult=target_mult,
+                initial_ore=ore,
+                initial_frame=frame,
+                hwnd=hwnd,
+                client_size=client_size,
+                capture_fn=capture_fn,
+                session_lvmax=session_lvmax,
+            )
+            if ore < 0:
+                return -1
+            if self._last_capture is not None:
+                frame = self._last_capture
+            if canonical_tab == "Daily":
+                limit = self.read_daily_limit(frame)
+                if limit is not None and limit[0] <= 0:
+                    daily_exhausted = True
+
+        return self._finish_with_done(ore, hwnd, client_size)
+
+    def _spend_rule_loop(
+        self,
+        *,
+        rule: TuneUpRule,
+        rule_key: tuple[str, str, str],
+        canonical_tab: str,
+        target_mult: str,
+        initial_ore: int,
+        initial_frame: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+        session_lvmax: set[tuple[str, str, str]],
+    ) -> int:
+        ore = initial_ore
+        start_ore = initial_ore
+        frame = initial_frame
+        self._last_capture = frame
+        clicks_on_item = 0
+        stepped_down = False
+        first_level: str | None = None
+        last_level: str | None = None
+
+        while clicks_on_item < self.cfg.max_clicks_per_item and ore > 0:
+            cards = self.inspect_cards(frame)
+            latest_ore = self.read_ore(frame)
+            if latest_ore is not None:
+                ore = latest_ore
+            if ore <= 0:
+                break
+
+            card = _match_card_rule(cards, rule.item)
+            if card is None:
+                self.logger.debug(
+                    f"[Tune-up] Card {rule.item!r} not visible on tab '{canonical_tab}'"
+                )
+                break
+
+            if first_level is None:
+                first_level = card.level_text
+            last_level = card.level_text
+
+            if card.button_state == "lvmax":
+                session_lvmax.add(rule_key)
+                self.logger.status(
+                    f"[Tune-up | Ore: {ore}] {card.title} is LvMAX -> advancing"
+                )
+                break
+
+            if card.button_state == "disabled":
+                self.logger.status(
+                    f"[Tune-up | Ore: {ore}] {card.title} is disabled ({card.level_text}) -> advancing"
+                )
+                break
+
+            insufficient_cost = card.cost is not None and card.cost > ore
+            if card.button_state == "not_enough" or insufficient_cost:
+                cur_mult = self.read_multiplier(frame)
+                can_step_down = (
+                    self.cfg.step_down_to_x1
+                    and not stepped_down
+                    and _normalize_multiplier(cur_mult).lower() != "x1"
+                    and ore > 0
+                )
+                if can_step_down:
+                    self.logger.status(
+                        f"[Tune-up | Ore: {ore}] {card.title} insufficient at "
+                        f"{cur_mult or target_mult} -> stepping down to x1"
+                    )
+                    stepped_down = True
+                    ok, next_frame = self._ensure_rule_multiplier(
+                        "x1", frame, hwnd, client_size, capture_fn
+                    )
+                    if next_frame is None:
+                        return -1
+                    frame = next_frame
+                    self._last_capture = frame
+                    if ok:
+                        continue
+                cost_note = f" (cost={card.cost} > {ore})" if insufficient_cost else ""
+                self.logger.status(
+                    f"[Tune-up | Ore: {ore}] Insufficient Ore for {card.title}{cost_note} -> advancing"
+                )
+                break
+
+            clicked, next_frame = self._click_and_capture(
+                hwnd, card.button_xy, client_size, capture_fn
+            )
+            if not clicked:
+                self.logger.debug(
+                    f"[Tune-up] Click suppressed on {card.title} at {card.button_xy}"
+                )
+                break
+            if next_frame is None:
+                return -1
+
+            clicks_on_item += 1
+            frame = next_frame
+
+            if _has_insufficient_ore_toast(frame):
+                self.logger.debug(
+                    "[Tune-up] 'Not enough Tatsumiya Ore' toast detected -> waiting briefly"
+                )
+                if self._toast_wait_sec > 0.0:
+                    self._sleep(self._toast_wait_sec)
+                refreshed = self._capture(capture_fn)
+                if refreshed is None:
+                    return -1
+                frame = refreshed
+
+            post_ore = self.read_ore(frame)
+            if post_ore is not None:
+                ore = post_ore
+
+        if clicks_on_item > 0:
+            lvl_span = (
+                f" ({first_level} -> {last_level})"
+                if first_level and last_level and first_level != last_level
+                else (f" ({last_level})" if last_level else "")
+            )
+            self.logger.status(
+                f"[Tune-up | Ore: {start_ore} -> {ore}] Upgraded {rule.item}"
+                f"{lvl_span} in {clicks_on_item} click(s)"
+            )
+        if clicks_on_item >= self.cfg.max_clicks_per_item:
+            self.logger.status(
+                f"[Tune-up | Ore: {ore}] Hit max_clicks_per_item={self.cfg.max_clicks_per_item} "
+                f"on {rule.item} -> advancing"
+            )
+        return ore
+
+
+__all__ = ["ButtonState", "TuneUpCard", "TuneUpSpender"]

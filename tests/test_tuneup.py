@@ -1,0 +1,885 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import pytest
+
+from muvluv_assist.config import TuneUpConfig, TuneUpRule
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.tuneup import TuneUpCard, TuneUpSpender
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import (
+    CANONICAL_SIZE,
+    TUNEUP_CARD_SLOTS,
+    TUNEUP_DONE_PT,
+    TUNEUP_MULT_CYCLE_PT,
+    TUNEUP_SUBTAB_PTS,
+    TUNEUP_TAB_PTS,
+    pil_to_bgr,
+)
+from muvluv_assist.win32.input import DryRunInputController, scale_client_point
+
+
+def _find_capture_dir() -> Path:
+    found_explore = False
+    for parent in Path(__file__).resolve().parents:
+        explore_dir = parent / "explore_captures"
+        if explore_dir.is_dir():
+            found_explore = True
+            candidate = explore_dir / "run_20261127_083507"
+            if candidate.is_dir():
+                return candidate
+    if not found_explore:
+        pytest.skip("local explore_captures/ folder is absent")
+    raise AssertionError("explore_captures/ exists but run_20261127_083507 is missing")
+
+
+def _load_frame(prefix: str) -> np.ndarray:
+    cap_dir = _find_capture_dir()
+    matches = sorted(cap_dir.glob(f"{prefix}_*.png"))
+    assert matches, f"Missing capture frame with prefix {prefix}"
+    bgr = cv2.imread(str(matches[0]), cv2.IMREAD_COLOR)
+    assert bgr is not None
+    return bgr
+
+
+@pytest.fixture(scope="module")
+def ocr_engine() -> OcrEngine:
+    return OcrEngine()
+
+
+class RecordingInput:
+    """Fake InputController recording canonical clicks and scaled client coordinates."""
+
+    def __init__(self, succeed: bool = True) -> None:
+        self.clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+        self.scaled_clicks: list[tuple[int, int]] = []
+        self.succeed = succeed
+        self.on_click = None
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        self.clicks.append((hwnd, canonical_xy, client_size))
+        self.scaled_clicks.append(scale_client_point(canonical_xy, client_size))
+        if self.on_click is not None:
+            self.on_click(canonical_xy)
+        return self.succeed
+
+
+def _make_logger(tmp_path: Path) -> AssistLogger:
+    return AssistLogger(tmp_path / "logs")
+
+
+def _make_synthetic_tuneup_frame(
+    *,
+    ore: int,
+    mult: str,
+    active_tab: str,
+    subtabs: list[str] | None = None,
+    active_subtab_idx: int = 0,
+    daily_limit: str | None = None,
+    cards: list[tuple[str, str, str, int | None]] | None = None,
+    show_toast: bool = False,
+) -> np.ndarray:
+    """Render a synthetic 1920x1013 Tune-up frame compatible with real ROI detectors."""
+    img = Image.new("RGB", CANONICAL_SIZE, (185, 200, 220))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=30)
+    font_md = ImageFont.load_default(size=24)
+    font_sm = ImageFont.load_default(size=20)
+
+    # Top-left badge & Ore pill
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((155, 32), "Tune-up", fill=(30, 35, 45), font=font_lg)
+    draw.rectangle((1650, 45, 1860, 108), fill=(240, 245, 250))
+    draw.text((1740, 58), str(ore), fill=(30, 35, 45), font=font_lg)
+
+    # Multiplier pill
+    draw.rectangle((1515, 148, 1835, 198), fill=(235, 242, 248))
+    draw.text((1535, 160), "Multiplier", fill=(40, 45, 55), font=font_sm)
+    draw.rectangle((1650, 152, 1785, 194), fill=(115, 130, 145))
+    draw.text((1695, 160), mult, fill=(255, 255, 255), font=font_sm)
+
+    # Left tabs
+    for tab_name, (tx, ty) in TUNEUP_TAB_PTS.items():
+        fill = (25, 145, 245) if tab_name == active_tab else (245, 248, 252)
+        fg = (255, 255, 255) if tab_name == active_tab else (40, 45, 55)
+        draw.rectangle((tx - 80, ty - 35, tx + 80, ty + 35), fill=fill)
+        draw.text((tx - 55, ty - 14), tab_name, fill=fg, font=font_sm)
+
+    # Subtabs
+    if subtabs:
+        for idx, label in enumerate(subtabs[:4]):
+            sx, sy = TUNEUP_SUBTAB_PTS[idx]
+            is_active = idx == active_subtab_idx
+            fill = (60, 165, 245) if is_active else (225, 232, 240)
+            fg = (255, 255, 255) if is_active else (50, 55, 65)
+            draw.rectangle((sx - 95, sy - 24, sx + 95, sy + 24), fill=fill)
+            draw.text((sx - 75, sy - 12), label, fill=fg, font=font_sm)
+
+    # Daily limit pill
+    if daily_limit is not None:
+        draw.rectangle((295, 815, 625, 870), fill=(95, 105, 120))
+        draw.text((315, 830), daily_limit, fill=(255, 255, 255), font=font_sm)
+
+    # Cards
+    for idx, (title, level_text, state, cost) in enumerate((cards or [])[:6]):
+        slot = TUNEUP_CARD_SLOTS[idx]
+        draw.rectangle((slot.x1 + 10, slot.y1 + 6, slot.x2 - 1, slot.y2), fill=(252, 253, 255))
+        draw.text((slot.x1 + 178, slot.y1 + 16), title, fill=(35, 40, 50), font=font_md)
+        draw.rectangle((slot.x1 + 176, slot.y1 + 56, slot.x1 + 415, slot.y1 + 92), fill=(35, 145, 235))
+        draw.text((slot.x1 + 186, slot.y1 + 62), level_text, fill=(255, 255, 255), font=font_sm)
+
+        bx1, by1, bx2, by2 = slot.x1 + 435, slot.y1 + 52, slot.x2 - 12, slot.y2 - 14
+        if state == "action":
+            draw.rectangle((bx1, by1, bx2, by2), fill=(240, 55, 135))
+            draw.text((bx1 + 65, by1 + 10), "Power-up", fill=(255, 255, 255), font=font_md)
+            if cost is not None:
+                draw.rectangle((bx1 + 45, by1 + 52, bx2 - 12, by2 - 8), fill=(42, 46, 52))
+                draw.text((bx1 + 115, by1 + 58), str(cost), fill=(255, 255, 255), font=font_sm)
+        elif state == "lvmax":
+            draw.rectangle((bx1, by1, bx2, by2), fill=(245, 115, 25))
+            draw.text((bx1 + 75, by1 + 32), "LvMAX", fill=(255, 255, 255), font=font_lg)
+        elif state == "not_enough":
+            draw.rectangle((bx1, by1, bx2, by2), fill=(10, 165, 185))
+            draw.text((bx1 + 16, by1 + 35), "Not enough materials", fill=(255, 255, 255), font=font_sm)
+        elif state == "disabled":
+            draw.rectangle((bx1, by1, bx2, by2), fill=(95, 45, 65))
+            draw.text((bx1 + 68, by1 + 10), "Purchase", fill=(160, 140, 150), font=font_md)
+            if cost is not None:
+                draw.rectangle((bx1 + 45, by1 + 52, bx2 - 12, by2 - 8), fill=(35, 25, 30))
+                draw.text((bx1 + 115, by1 + 58), str(cost), fill=(170, 160, 165), font=font_sm)
+
+    if show_toast:
+        draw.rectangle((180, 460, 1740, 540), fill=(225, 115, 170))
+        draw.text((700, 482), "Not enough Tatsumiya Ore", fill=(255, 255, 255), font=font_lg)
+
+    return pil_to_bgr(img)
+
+
+def test_find_capture_dir_skips_when_explore_captures_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    fake_test_file = tmp_path / "tests" / "test_tuneup.py"
+    fake_test_file.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys.modules[__name__], "__file__", str(fake_test_file))
+
+    with pytest.raises(pytest.skip.Exception, match="explore_captures"):
+        _find_capture_dir()
+
+    (tmp_path / "explore_captures").mkdir()
+    with pytest.raises(AssertionError, match="run_20261127_083507"):
+        _find_capture_dir()
+
+
+def test_real_capture_tuneup_inspection(ocr_engine: OcrEngine, tmp_path: Path):
+    logger = _make_logger(tmp_path)
+    try:
+        spender = TuneUpSpender(
+            TuneUpConfig(),
+            ocr_engine,
+            RecordingInput(),
+            logger,
+        )
+
+        # frame_0118: Daily (Today's Limit 0/10, Ore=296, 6 disabled cards)
+        f0118 = _load_frame("frame_0118")
+        assert spender.read_ore(f0118) == 296
+        assert spender.read_multiplier(f0118) == "x1"
+        assert spender.read_daily_limit(f0118) == (0, 10)
+        cards_0118 = spender.inspect_cards(f0118)
+        assert len(cards_0118) == 6
+        assert all(isinstance(c, TuneUpCard) for c in cards_0118)
+        assert all(c.button_state == "disabled" for c in cards_0118)
+        assert "Aggressive Skill Report I" in cards_0118[0].title
+        assert all(c.cost == 20 for c in cards_0118)
+
+        # frame_0119: Type Gear -> Physical (Ore=296, 4 action cards)
+        f0119 = _load_frame("frame_0119")
+        assert spender.read_ore(f0119) == 296
+        assert spender.read_daily_limit(f0119) is None
+        cards_0119 = spender.inspect_cards(f0119)
+        assert len(cards_0119) == 4
+        assert [c.button_state for c in cards_0119] == ["action"] * 4
+        assert "Sensor" in cards_0119[0].title
+        assert [c.cost for c in cards_0119] == [100, 42, 34, 34]
+
+        # frame_0216: Artifacts -> Physical (Ore=246, 5 action cards)
+        f0216 = _load_frame("frame_0216")
+        assert spender.read_ore(f0216) == 246
+        cards_0216 = spender.inspect_cards(f0216)
+        assert len(cards_0216) == 5
+        assert [c.button_state for c in cards_0216] == ["action"] * 5
+        assert [c.cost for c in cards_0216] == [5, 10, 5, 5, 5]
+
+        # frame_0217: Mining (Ore=246, Training Report LvMAX, Funds & Technical Report action)
+        f0217 = _load_frame("frame_0217")
+        assert spender.read_ore(f0217) == 246
+        assert spender.read_multiplier(f0217) == "x1"
+        cards_0217 = spender.inspect_cards(f0217)
+        assert len(cards_0217) == 3
+        by_title_0217 = {c.title: c for c in cards_0217}
+        assert by_title_0217["Mining Rate (Training Report)"].button_state == "lvmax"
+        assert by_title_0217["Mining Rate (Technical Report)"].button_state == "action"
+        assert by_title_0217["Mining Rate (Technical Report)"].cost == 25
+        assert by_title_0217["Mining Rate (Funds)"].button_state == "action"
+        assert by_title_0217["Mining Rate (Funds)"].cost == 8
+
+        # frame_0425: Mining (Ore=344, Technical Report Lv12/20 cost 14, Training Report LvMAX)
+        f0425 = _load_frame("frame_0425")
+        assert spender.read_ore(f0425) == 344
+        assert spender.read_multiplier(f0425) == "x1"
+        cards_0425 = spender.inspect_cards(f0425)
+        assert len(cards_0425) == 3
+        by_title_0425 = {c.title: c for c in cards_0425}
+        assert by_title_0425["Mining Rate (Training Report)"].button_state == "lvmax"
+        assert by_title_0425["Mining Rate (Technical Report)"].button_state == "action"
+        assert by_title_0425["Mining Rate (Technical Report)"].cost == 14
+        assert by_title_0425["Mining Rate (Funds)"].button_state == "action"
+
+        # frame_0426: Mining after empty (Ore=0, Not enough materials + pink toast)
+        f0426 = _load_frame("frame_0426")
+        assert spender.read_ore(f0426) == 0
+        cards_0426 = spender.inspect_cards(f0426)
+        assert len(cards_0426) == 3
+        by_title_0426 = {c.title: c for c in cards_0426}
+        assert by_title_0426["Mining Rate (Training Report)"].button_state == "lvmax"
+        assert by_title_0426["Mining Rate (Funds)"].button_state == "not_enough"
+        assert by_title_0426["Mining Rate (Technical Report)"].button_state == "not_enough"
+
+        # Scaled non-1920x1013 resolution check on frame_0217
+        scaled_0217 = cv2.resize(f0217, (1280, 675), interpolation=cv2.INTER_AREA)
+        assert spender.read_ore(scaled_0217) == 246
+        assert spender.read_multiplier(scaled_0217) == "x1"
+        scaled_cards = spender.inspect_cards(scaled_0217)
+        assert len(scaled_cards) == 3
+        scaled_by_title = {c.title: c for c in scaled_cards}
+        assert scaled_by_title["Mining Rate (Training Report)"].button_state == "lvmax"
+        assert scaled_by_title["Mining Rate (Technical Report)"].button_state == "action"
+        # button_xy stays canonical (1920x1013) so InputController scales uniformly
+        assert scaled_by_title["Mining Rate (Technical Report)"].button_xy == (
+            by_title_0217["Mining Rate (Technical Report)"].button_xy
+        )
+    finally:
+        logger.close()
+
+
+def test_synthetic_frame_inspection_and_scaled_clicks(
+    ocr_engine: OcrEngine, tmp_path: Path
+):
+    logger = _make_logger(tmp_path)
+    try:
+        dry_ctrl = DryRunInputController(logger, cooldown_sec=0.0)
+        cfg = TuneUpConfig(
+            spend_mode="single",
+            priority_queue=[
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+            ],
+        )
+        spender = TuneUpSpender(cfg, ocr_engine, dry_ctrl, logger, settle_sec=0.0)
+
+        synth_1 = _make_synthetic_tuneup_frame(
+            ore=14,
+            mult="×1",
+            active_tab="Mining",
+            cards=[
+                ("Mining Rate (Funds)", "Lv1/20", "action", 8),
+                ("Mining Rate (Training Report)", "Lv20/20", "lvmax", None),
+                ("Mining Rate (Technical Report)", "Lv8/20", "action", 14),
+            ],
+        )
+        synth_2 = _make_synthetic_tuneup_frame(
+            ore=0,
+            mult="×1",
+            active_tab="Mining",
+            cards=[
+                ("Mining Rate (Funds)", "Lv1/20", "not_enough", None),
+                ("Mining Rate (Training Report)", "Lv20/20", "lvmax", None),
+                ("Mining Rate (Technical Report)", "Lv9/20", "not_enough", None),
+            ],
+            show_toast=True,
+        )
+        # Resize to non-canonical 1280x675 to verify full end-to-end scaling
+        frames = iter(
+            [
+                cv2.resize(synth_1, (1280, 675), interpolation=cv2.INTER_AREA),
+                cv2.resize(synth_2, (1280, 675), interpolation=cv2.INTER_AREA),
+                cv2.resize(synth_2, (1280, 675), interpolation=cv2.INTER_AREA),
+            ]
+        )
+        remaining = spender.run_spend_session(
+            hwnd=1234,
+            client_size=(1280, 675),
+            capture_fn=lambda: next(frames),
+        )
+        assert remaining == 0
+        log_text = (tmp_path / "logs" / "status.log").read_text(encoding="utf-8")
+        assert "size=(1280, 675)" in log_text
+        assert str(scale_client_point(TUNEUP_DONE_PT, (1280, 675))) in log_text
+    finally:
+        logger.close()
+
+
+def test_session_priority_lvmax_spillover_and_session_cache(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        cfg = TuneUpConfig(
+            spend_mode="single",
+            priority_queue=[
+                TuneUpRule(tab="Mining", item="Mining Rate (Training Report)"),
+                # Duplicate entry verifies session LvMAX cache skips without re-inspecting/clicking
+                TuneUpRule(tab="Mining", item="Mining Rate (Training Report)"),
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+            ],
+        )
+        rec = RecordingInput()
+        spender = TuneUpSpender(cfg, ocr_engine, rec, logger, settle_sec=0.0)
+
+        state = {"ore": 50, "tech_lvl": 8, "tab": "Mining", "mult": "x1"}
+        btn_tech = (906, 512)
+        btn_train = (1641, 326)
+
+        def on_click(xy: tuple[int, int]) -> None:
+            if xy == btn_tech and state["ore"] >= 25:
+                state["ore"] -= 25
+                state["tech_lvl"] += 1
+
+        rec.on_click = on_click
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+        monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: state["mult"])
+        monkeypatch.setattr(
+            spender,
+            "inspect_cards",
+            lambda _bgr: [
+                TuneUpCard(
+                    title="Mining Rate (Training Report)",
+                    level_text="Lv20/20",
+                    button_state="lvmax",
+                    button_xy=btn_train,
+                    cost=None,
+                ),
+                TuneUpCard(
+                    title="Mining Rate (Technical Report)",
+                    level_text=f"Lv{state['tech_lvl']}/20",
+                    button_state="action" if state["ore"] >= 25 else "not_enough",
+                    button_xy=btn_tech,
+                    cost=25 if state["ore"] >= 25 else None,
+                ),
+            ],
+        )
+
+        remaining = spender.run_spend_session(
+            hwnd=101,
+            client_size=CANONICAL_SIZE,
+            capture_fn=lambda: dummy,
+        )
+        assert remaining == 0
+        clicked_pts = [xy for _, xy, _ in rec.clicks]
+        assert btn_train not in clicked_pts
+        assert clicked_pts.count(btn_tech) == 2
+        assert clicked_pts[-1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+
+
+def test_session_daily_limit_zero_spillover(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        cfg = TuneUpConfig(
+            spend_mode="single",
+            priority_queue=[
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report I",
+                    item="Aggressive Skill Report I",
+                ),
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report II",
+                    item="Aggressive Skill Report II",
+                ),
+                TuneUpRule(
+                    tab="Artifacts",
+                    sub_tab="Physical",
+                    item="Artifact - ATK",
+                ),
+            ],
+        )
+        rec = RecordingInput()
+        spender = TuneUpSpender(cfg, ocr_engine, rec, logger, settle_sec=0.0)
+
+        state = {"ore": 10, "tab": "Daily", "sub_tab": "Skill Report I", "atk_lvl": 1}
+        btn_daily = (906, 326)
+        btn_atk = (1641, 326)
+
+        def on_click(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_TAB_PTS["Daily"]:
+                state["tab"] = "Daily"
+            elif xy == TUNEUP_TAB_PTS["Artifacts"]:
+                state["tab"] = "Artifacts"
+                state["sub_tab"] = "Physical"
+            elif xy == TUNEUP_SUBTAB_PTS[1]:
+                state["sub_tab"] = "Skill Report II"
+            elif xy == btn_atk and state["ore"] >= 10:
+                state["ore"] -= 10
+                state["atk_lvl"] += 1
+
+        rec.on_click = on_click
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+        monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: "x1")
+        monkeypatch.setattr(
+            spender,
+            "read_daily_limit",
+            lambda _bgr: (0, 10) if state["tab"] == "Daily" else None,
+        )
+
+        def fake_inspect(_bgr: np.ndarray) -> list[TuneUpCard]:
+            if state["tab"] == "Daily":
+                return [
+                    TuneUpCard(
+                        title="Aggressive Skill Report I",
+                        level_text="Stock: 12",
+                        button_state="disabled",
+                        button_xy=btn_daily,
+                        cost=20,
+                    )
+                ]
+            return [
+                TuneUpCard(
+                    title="Artifact - ATK",
+                    level_text=f"Lv{state['atk_lvl']}/20",
+                    button_state="action" if state["ore"] >= 10 else "not_enough",
+                    button_xy=btn_atk,
+                    cost=10 if state["ore"] >= 10 else None,
+                )
+            ]
+
+        monkeypatch.setattr(spender, "inspect_cards", fake_inspect)
+
+        remaining = spender.run_spend_session(
+            hwnd=102,
+            client_size=CANONICAL_SIZE,
+            capture_fn=lambda: dummy,
+        )
+        assert remaining == 0
+        clicked_pts = [xy for _, xy, _ in rec.clicks]
+        # Never clicked Skill Report II subtab or Daily purchase card
+        assert TUNEUP_SUBTAB_PTS[1] not in clicked_pts
+        assert btn_daily not in clicked_pts
+        assert TUNEUP_TAB_PTS["Artifacts"] in clicked_pts
+        assert btn_atk in clicked_pts
+        assert clicked_pts[-1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+
+
+def test_ensure_multiplier_cycling_and_safety_cap(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        rec = RecordingInput()
+        spender = TuneUpSpender(TuneUpConfig(), ocr_engine, rec, logger, settle_sec=0.0)
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+        cycle_order = ["x1", "x5", "x10", "Max"]
+        idx = {"val": 0}
+        rec.on_click = lambda xy: idx.__setitem__("val", (idx["val"] + 1) % len(cycle_order))
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: cycle_order[idx["val"]])
+
+        # Cycles x1 -> x5 -> x10 (2 clicks)
+        assert spender.ensure_multiplier("x10", 200, CANONICAL_SIZE, lambda: dummy, max_cycles=6)
+        assert len(rec.clicks) == 2
+        assert all(xy == TUNEUP_MULT_CYCLE_PT for _, xy, _ in rec.clicks)
+
+        # Already on x10 -> 0 extra clicks
+        rec.clicks.clear()
+        assert spender.ensure_multiplier("x10", 200, CANONICAL_SIZE, lambda: dummy, max_cycles=6)
+        assert len(rec.clicks) == 0
+
+        # Cycles x10 -> Max (1 click, case-insensitive)
+        assert spender.ensure_multiplier("max", 200, CANONICAL_SIZE, lambda: dummy, max_cycles=6)
+        assert len(rec.clicks) == 1
+
+        # Missing label aborts cleanly at max_cycles without hanging
+        rec.clicks.clear()
+        assert not spender.ensure_multiplier("x99", 200, CANONICAL_SIZE, lambda: dummy, max_cycles=4)
+        assert len(rec.clicks) == 4
+    finally:
+        logger.close()
+
+
+def test_step_down_to_x1_and_per_rule_spend_mode(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        # 1. step_down_to_x1=True: x10 shows not_enough at Ore=35 -> drops to x1 -> buys 2x (cost=15 each -> Ore=5) -> moves to Artifact (cost=5)
+        cfg = TuneUpConfig(
+            spend_mode="multiple",
+            multiple_label="x10",
+            maximal_label="Max",
+            step_down_to_x1=True,
+            priority_queue=[
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+                TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - ATK"),
+            ],
+        )
+        rec = RecordingInput()
+        spender = TuneUpSpender(cfg, ocr_engine, rec, logger, settle_sec=0.0)
+        cycle_order = ["x1", "x10", "Max"]
+        state = {"ore": 35, "mult_idx": 0, "tab": "Mining", "tech_lvl": 10, "atk_lvl": 0}
+        btn_tech = (906, 512)
+        btn_atk = (1641, 326)
+
+        def on_click(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_MULT_CYCLE_PT:
+                state["mult_idx"] = (state["mult_idx"] + 1) % len(cycle_order)
+            elif xy == TUNEUP_TAB_PTS["Mining"]:
+                state["tab"] = "Mining"
+            elif xy == TUNEUP_TAB_PTS["Artifacts"]:
+                state["tab"] = "Artifacts"
+            elif xy == btn_tech and cycle_order[state["mult_idx"]] == "x1" and state["ore"] >= 15:
+                state["ore"] -= 15
+                state["tech_lvl"] += 1
+            elif xy == btn_atk and state["ore"] >= 5:
+                state["ore"] -= 5
+                state["atk_lvl"] += 1
+
+        rec.on_click = on_click
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: cycle_order[state["mult_idx"]])
+
+        def fake_inspect(_bgr: np.ndarray) -> list[TuneUpCard]:
+            mult = cycle_order[state["mult_idx"]]
+            if state["tab"] == "Mining":
+                if mult == "x1" and state["ore"] >= 15:
+                    return [
+                        TuneUpCard(
+                            "Mining Rate (Technical Report)",
+                            f"Lv{state['tech_lvl']}/20",
+                            "action",
+                            btn_tech,
+                            15,
+                        )
+                    ]
+                return [
+                    TuneUpCard(
+                        "Mining Rate (Technical Report)",
+                        f"Lv{state['tech_lvl']}/20",
+                        "not_enough",
+                        btn_tech,
+                        None,
+                    )
+                ]
+            return [
+                TuneUpCard(
+                    "Artifact - ATK",
+                    f"Lv{state['atk_lvl']}/20",
+                    "action" if state["ore"] >= 5 else "not_enough",
+                    btn_atk,
+                    5 if state["ore"] >= 5 else None,
+                )
+            ]
+
+        monkeypatch.setattr(spender, "inspect_cards", fake_inspect)
+
+        remaining = spender.run_spend_session(300, CANONICAL_SIZE, lambda: dummy)
+        assert remaining == 0
+        assert state["tech_lvl"] == 12
+        assert state["atk_lvl"] == 1
+        clicked = [xy for _, xy, _ in rec.clicks]
+        assert clicked.count(btn_tech) == 2
+        assert clicked.count(btn_atk) == 1
+        assert clicked[-1] == TUNEUP_DONE_PT
+
+        # 2. step_down_to_x1=False: does NOT cycle back to x1 when x10 is not_enough
+        cfg_no_step = TuneUpConfig(
+            spend_mode="multiple",
+            multiple_label="x10",
+            step_down_to_x1=False,
+            priority_queue=[
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+            ],
+        )
+        rec2 = RecordingInput()
+        spender2 = TuneUpSpender(cfg_no_step, ocr_engine, rec2, logger, settle_sec=0.0)
+        state2 = {"ore": 35, "mult": "x10"}
+        monkeypatch.setattr(spender2, "read_ore", lambda _bgr: state2["ore"])
+        monkeypatch.setattr(spender2, "read_multiplier", lambda _bgr: state2["mult"])
+        monkeypatch.setattr(
+            spender2,
+            "inspect_cards",
+            lambda _bgr: [
+                TuneUpCard("Mining Rate (Technical Report)", "Lv10/20", "not_enough", btn_tech, None)
+            ],
+        )
+        assert spender2.run_spend_session(301, CANONICAL_SIZE, lambda: dummy) == 35
+        assert TUNEUP_MULT_CYCLE_PT not in [xy for _, xy, _ in rec2.clicks]
+        assert btn_tech not in [xy for _, xy, _ in rec2.clicks]
+        assert rec2.clicks[-1][1] == TUNEUP_DONE_PT
+
+        # 3. Per-rule spend_mode override ("single" -> "multiple" -> default "maximal")
+        cfg_per_rule = TuneUpConfig(
+            spend_mode="maximal",
+            multiple_label="x10",
+            maximal_label="Max",
+            step_down_to_x1=False,
+            priority_queue=[
+                TuneUpRule(tab="Mining", item="Item A", spend_mode="single"),
+                TuneUpRule(tab="Mining", item="Item B", spend_mode="multiple"),
+                TuneUpRule(tab="Mining", item="Item C"),
+            ],
+        )
+        rec3 = RecordingInput()
+        spender3 = TuneUpSpender(cfg_per_rule, ocr_engine, rec3, logger, settle_sec=0.0)
+        seen_targets: list[str] = []
+        orig_ensure = spender3.ensure_multiplier
+
+        def spy_ensure(target: str, *args, **kwargs) -> bool:
+            seen_targets.append(target)
+            return True
+
+        monkeypatch.setattr(spender3, "ensure_multiplier", spy_ensure)
+        monkeypatch.setattr(spender3, "read_ore", lambda _bgr: 50)
+        monkeypatch.setattr(spender3, "inspect_cards", lambda _bgr: [])
+        assert spender3.run_spend_session(302, CANONICAL_SIZE, lambda: dummy) == 50
+        assert seen_targets == ["x1", "x10", "Max"]
+        assert orig_ensure is not None
+    finally:
+        logger.close()
+
+
+def test_ore_zero_max_clicks_guard_disabled_and_capture_failure(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+        # 1. Ore == 0 -> immediately clicks Done and returns 0
+        rec_zero = RecordingInput()
+        spender_zero = TuneUpSpender(TuneUpConfig(), ocr_engine, rec_zero, logger, settle_sec=0.0)
+        monkeypatch.setattr(spender_zero, "read_ore", lambda _bgr: 0)
+        assert spender_zero.run_spend_session(400, CANONICAL_SIZE, lambda: dummy) == 0
+        assert [xy for _, xy, _ in rec_zero.clicks] == [TUNEUP_DONE_PT]
+
+        # 2. capture_fn() -> None returns -1 without crashing
+        rec_none = RecordingInput()
+        spender_none = TuneUpSpender(TuneUpConfig(), ocr_engine, rec_none, logger, settle_sec=0.0)
+        assert spender_none.run_spend_session(401, CANONICAL_SIZE, lambda: None) == -1
+        assert rec_none.clicks == []
+
+        # 3. cfg.enabled == False -> skips spending and clicks Done
+        rec_off = RecordingInput()
+        spender_off = TuneUpSpender(
+            TuneUpConfig(enabled=False), ocr_engine, rec_off, logger, settle_sec=0.0
+        )
+        monkeypatch.setattr(spender_off, "read_ore", lambda _bgr: 200)
+        assert spender_off.run_spend_session(402, CANONICAL_SIZE, lambda: dummy) == 200
+        assert [xy for _, xy, _ in rec_off.clicks] == [TUNEUP_DONE_PT]
+
+        # 4. max_clicks_per_item safety guard halts runaway clicks
+        rec_guard = RecordingInput()
+        cfg_guard = TuneUpConfig(
+            spend_mode="single",
+            max_clicks_per_item=3,
+            priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
+        )
+        spender_guard = TuneUpSpender(cfg_guard, ocr_engine, rec_guard, logger, settle_sec=0.0)
+        monkeypatch.setattr(spender_guard, "read_ore", lambda _bgr: 999)
+        monkeypatch.setattr(spender_guard, "read_multiplier", lambda _bgr: "x1")
+        monkeypatch.setattr(
+            spender_guard,
+            "inspect_cards",
+            lambda _bgr: [
+                TuneUpCard("Mining Rate (Funds)", "Lv1/20", "action", (906, 326), 8),
+            ],
+        )
+        assert spender_guard.run_spend_session(403, CANONICAL_SIZE, lambda: dummy) == 999
+        clicked_guard = [xy for _, xy, _ in rec_guard.clicks]
+        assert clicked_guard.count((906, 326)) == 3
+        assert clicked_guard[-1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+
+
+def test_subtab_ocr_stock_zero_and_toast_recovery(
+    ocr_engine: OcrEngine, tmp_path: Path
+):
+    logger = _make_logger(tmp_path)
+    try:
+        sleeps: list[float] = []
+        rec = RecordingInput()
+        cfg = TuneUpConfig(
+            spend_mode="multiple",
+            multiple_label="x10",
+            step_down_to_x1=True,
+            priority_queue=[
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report II",
+                    item="Aggressive Skill Report II",
+                    spend_mode="single",
+                ),
+                TuneUpRule(
+                    tab="Type Gear",
+                    sub_tab="Agile",
+                    item="Agile Type Sensor",
+                ),
+            ],
+        )
+        spender = TuneUpSpender(
+            cfg,
+            ocr_engine,
+            rec,
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.75,
+            sleep_fn=sleeps.append,
+        )
+
+        # Synthetic frames:
+        # 0: Daily -> Skill Report I active, Today's Limit 2/10, subtab 1 says "Skill Report Il"
+        f_daily_1 = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×1",
+            active_tab="Daily",
+            subtabs=["Skill Report I", "Skill Report Il", "Disk", "Unit"],
+            active_subtab_idx=0,
+            daily_limit="Today's Limit: 2/10",
+            cards=[("Aggressive Skill Report I", "Stock: 5", "action", 20)],
+        )
+        # 1: Daily -> Skill Report II active, Stock: 0 (disabled) -> spills over to Type Gear
+        f_daily_2 = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×1",
+            active_tab="Daily",
+            subtabs=["Skill Report I", "Skill Report Il", "Disk", "Unit"],
+            active_subtab_idx=1,
+            daily_limit="Today's Limit: 2/10",
+            cards=[("Aggressive Skill Report II", "Stock: 0", "disabled", 20)],
+        )
+        # 2: Type Gear -> Physical active, x1 -> cycles to x10, switches subtab to Agile
+        f_tg_phys = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×1",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=0,
+            cards=[("Phys. Type Sensor", "Lv1/30", "action", 40)],
+        )
+        # 3: Type Gear -> Agile active, mult x1 -> clicks cycle -> mult x10
+        f_tg_agile_x1 = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×1",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=2,
+            cards=[("Agile Type Sensor", "Lv1/30", "action", 25)],
+        )
+        # 4: Type Gear -> Agile active, mult x10, action click triggers toast while Ore=50 -> wait -> not_enough -> step down to x1
+        f_tg_agile_x10 = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×10",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=2,
+            cards=[("Agile Type Sensor", "Lv1/30", "action", 50)],
+        )
+        f_tg_toast = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×10",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=2,
+            cards=[("Agile Type Sensor", "Lv1/30", "not_enough", None)],
+            show_toast=True,
+        )
+        f_tg_not_enough_x10 = _make_synthetic_tuneup_frame(
+            ore=50,
+            mult="×10",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=2,
+            cards=[("Agile Type Sensor", "Lv1/30", "not_enough", None)],
+        )
+        f_tg_x1_after = _make_synthetic_tuneup_frame(
+            ore=0,
+            mult="×1",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=2,
+            cards=[("Agile Type Sensor", "Lv2/30", "not_enough", None)],
+        )
+
+        sim_state = {"tab": "Daily", "sub": 0, "mult": "x1", "phase": "init"}
+
+        def on_click(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_SUBTAB_PTS[1] and sim_state["tab"] == "Daily":
+                sim_state["sub"] = 1
+            elif xy == TUNEUP_TAB_PTS["Type Gear"]:
+                sim_state["tab"] = "Type Gear"
+                sim_state["sub"] = 0
+            elif xy == TUNEUP_SUBTAB_PTS[2] and sim_state["tab"] == "Type Gear":
+                sim_state["sub"] = 2
+            elif xy == TUNEUP_MULT_CYCLE_PT:
+                sim_state["mult"] = "x10" if sim_state["mult"] == "x1" else "x1"
+            elif xy == (906, 326) and sim_state["tab"] == "Type Gear":
+                if sim_state["mult"] == "x10":
+                    sim_state["phase"] = "toast"
+                else:
+                    sim_state["phase"] = "done"
+
+        def capture_fn() -> np.ndarray:
+            if sim_state["tab"] == "Daily":
+                return f_daily_1 if sim_state["sub"] == 0 else f_daily_2
+            if sim_state["sub"] == 0:
+                return f_tg_phys
+            if sim_state["phase"] == "toast":
+                sim_state["phase"] = "after_toast"
+                return f_tg_toast
+            if sim_state["phase"] == "after_toast":
+                if sim_state["mult"] == "x10":
+                    return f_tg_not_enough_x10
+                return _make_synthetic_tuneup_frame(
+                    ore=50,
+                    mult="×1",
+                    active_tab="Type Gear",
+                    subtabs=["Physical", "EN", "Agile"],
+                    active_subtab_idx=2,
+                    cards=[("Agile Type Sensor", "Lv1/30", "action", 50)],
+                )
+            if sim_state["phase"] == "done":
+                return f_tg_x1_after
+            return f_tg_agile_x10 if sim_state["mult"] == "x10" else f_tg_agile_x1
+
+        rec.on_click = on_click
+        remaining = spender.run_spend_session(500, CANONICAL_SIZE, capture_fn)
+        assert remaining == 0
+        assert 0.75 in sleeps
+        clicked = [xy for _, xy, _ in rec.clicks]
+        assert TUNEUP_SUBTAB_PTS[1] in clicked
+        assert TUNEUP_TAB_PTS["Type Gear"] in clicked
+        assert TUNEUP_SUBTAB_PTS[2] in clicked
+        assert clicked.count(TUNEUP_MULT_CYCLE_PT) == 2
+        assert clicked[-1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
