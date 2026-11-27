@@ -1,0 +1,165 @@
+import ctypes
+import struct
+from types import SimpleNamespace
+
+import pytest
+
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.win32.input import (
+    INPUT,
+    DryRunInputController,
+    FgFlashInputController,
+    scale_client_point,
+)
+from muvluv_assist.win32.window import CtypesWin32Api
+
+
+def test_fg_flash_restores_foreground_and_cursor_even_when_sendinput_fails():
+    calls = []
+
+    class ErrApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return (xy[0] + 10, xy[1] + 20)
+
+        def attach_set_foreground(self, hwnd):
+            calls.append(("fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            calls.append(("restore_fg", hwnd))
+
+        def set_cursor_pos(self, xy):
+            calls.append(("cursor", xy))
+
+        def send_left_click(self, down_ms):
+            raise OSError("SendInput blocked")
+
+    ctrl = FgFlashInputController(cooldown_sec=0.0, mouse_down_ms=30, api=ErrApi())
+    with pytest.raises(OSError):
+        ctrl.click_client(101, (960, 506), (1920, 1013))
+    assert ("cursor", (50, 60)) in calls
+    assert ("restore_fg", 202) in calls
+
+
+def test_fg_flash_scales_canonical_coordinates_and_enforces_cooldown(monkeypatch):
+    sent = []
+
+    class OkApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (1, 2)
+
+        def client_to_screen(self, hwnd, xy):
+            sent.append(xy)
+            return xy
+
+        def attach_set_foreground(self, hwnd):
+            pass
+
+        def restore_foreground(self, hwnd):
+            pass
+
+        def set_cursor_pos(self, xy):
+            pass
+
+        def send_left_click(self, down_ms):
+            pass
+
+    t = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: t[0])
+    ctrl = FgFlashInputController(cooldown_sec=0.6, mouse_down_ms=30, api=OkApi())
+    assert ctrl.click_client(101, (960, 506), (1280, 675)) is True
+    assert sent[0] == (640, 337)
+    assert ctrl.click_client(101, (960, 506), (1280, 675)) is False
+    t[0] = 100.7
+    assert ctrl.click_client(101, (960, 506), (1280, 675)) is True
+
+
+def test_fg_flash_restores_foreground_even_if_cursor_restore_fails():
+    calls = []
+
+    class CursorFailApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return xy
+
+        def attach_set_foreground(self, hwnd):
+            pass
+
+        def restore_foreground(self, hwnd):
+            calls.append(("restore_fg", hwnd))
+
+        def set_cursor_pos(self, xy):
+            calls.append(("cursor", xy))
+            if xy == (50, 60):
+                raise OSError("SetCursorPos failed")
+
+        def send_left_click(self, down_ms):
+            calls.append(("click", down_ms))
+
+    ctrl = FgFlashInputController(cooldown_sec=0.0, mouse_down_ms=25, api=CursorFailApi())
+    with pytest.raises(OSError, match="SetCursorPos failed"):
+        ctrl.click_client(101, (960, 506), (1920, 1013))
+    assert ("restore_fg", 202) in calls
+
+
+def test_scale_client_point_clamps_bounds_and_rejects_invalid_client_size():
+    assert scale_client_point((960, 506), (1280, 675)) == (640, 337)
+    assert scale_client_point((-25, -10), (800, 422)) == (0, 0)
+    assert scale_client_point((5000, 5000), (800, 422)) == (799, 421)
+    with pytest.raises(ValueError, match="client_size"):
+        scale_client_point((100, 100), (0, 675))
+
+
+def test_dry_run_input_controller_logs_scaled_click(tmp_path):
+    logger = AssistLogger(log_dir=tmp_path)
+    try:
+        ctrl = DryRunInputController(logger)
+        assert ctrl.click_client(101, (960, 506), (1280, 675)) is True
+    finally:
+        logger.close()
+
+    status_txt = (tmp_path / "status.log").read_text(encoding="utf-8")
+    assert "DRY-RUN" in status_txt
+    assert "(640, 337)" in status_txt
+
+
+def test_ctypes_input_struct_size_and_left_up_sent_on_sleep_interrupt(monkeypatch):
+    if struct.calcsize("P") == 8:
+        assert ctypes.sizeof(INPUT) == 40
+
+    sent_events = []
+
+    class FakeUser32:
+        def SetProcessDPIAware(self):
+            return 1
+
+        def SendInput(self, count, inputs_ptr, size):
+            assert count == 1
+            assert size == ctypes.sizeof(INPUT)
+            inp = ctypes.cast(inputs_ptr, ctypes.POINTER(INPUT)).contents
+            sent_events.append((inp.type, inp.union.mi.dwFlags))
+            return 1
+
+    def interrupted_sleep(_sec):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr("time.sleep", interrupted_sleep)
+    api = CtypesWin32Api(user32=FakeUser32(), gdi32=SimpleNamespace(), kernel32=SimpleNamespace())
+    with pytest.raises(KeyboardInterrupt):
+        api.send_left_click(35)
+
+    # MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004
+    assert sent_events == [(0, 0x0002), (0, 0x0004)]
