@@ -814,9 +814,15 @@ def test_cli_dry_run_calibrate_tuneup_and_help(
     assert built_runners[0][0].runner.max_runs == 2
     assert isinstance(built_runners[0][1], StubLiveInput)
 
-    # 4. Invalid --max-runs or missing explicit --config returns 1
+    # 4. Invalid --max-runs, missing explicit --config, or malformed YAML returns 1 cleanly
     assert cli.main(["--max-runs", "-1", "--log-dir", str(tmp_path / "bad_logs")]) == 1
     assert cli.main(["--config", str(tmp_path / "missing.yaml"), "--log-dir", str(tmp_path / "bad2")]) == 1
+    malformed_cfg = tmp_path / "malformed.yaml"
+    malformed_cfg.write_text("window:\n  dry_run: [unclosed\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["--config", str(malformed_cfg), "--log-dir", str(tmp_path / "bad3")]) == 1
+    bad_err = capsys.readouterr().err
+    assert "Error loading config" in bad_err
 
     # 5. python -m muvluv_assist.cli --help prints cleanly
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
@@ -1116,3 +1122,116 @@ def test_iconic_wake_failure_routes_through_capture_failed_stall(
 
     status_txt = (tmp_path / "logs" / "status.log").read_text(encoding="utf-8")
     assert "CAPTURE_FAILED" in status_txt
+
+
+def test_f8_pause_resets_unknown_since_and_prevents_post_resume_stall(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    unknown_img = _make_unknown_frame()
+    win_ctrl = FakeWindowController([unknown_img])
+    input_ctrl = RecordingInput()
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        runner=RunnerConfig(stall_timeout_sec=60.0),
+    )
+
+    now = [0.0]
+    f8_down = [False]
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda vk: vk == 0x77 and f8_down[0],
+            sleep_fn=lambda _sec: None,
+            monotonic_fn=lambda: now[0],
+        )
+        # t=0: UNKNOWN sets unknown_since = 0.0
+        assert runner.step_once() == "WAIT"
+        assert runner.unknown_since == 0.0
+
+        # t=10: F8 pauses and resets unknown_since
+        now[0] = 10.0
+        f8_down[0] = True
+        assert runner.step_once() == "PAUSED"
+        assert runner.paused is True
+        assert runner.unknown_since is None
+
+        # t=150: release F8 while still paused (> stall_timeout_sec later)
+        now[0] = 150.0
+        f8_down[0] = False
+        assert runner.step_once() == "PAUSED"
+        assert runner.paused is True
+
+        # t=200: F8 resumes on UNKNOWN -> starts fresh stall timer instead of immediate STOP
+        now[0] = 200.0
+        f8_down[0] = True
+        assert runner.step_once() == "WAIT"
+        assert runner.paused is False
+        assert runner.stopped is False
+        assert runner.unknown_since == 200.0
+
+        # t=230: still < 60s since resume
+        now[0] = 230.0
+        f8_down[0] = False
+        assert runner.step_once() == "WAIT"
+
+        # t=265: >= 60s since resume -> stops cleanly
+        now[0] = 265.0
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+    finally:
+        logger.close()
+
+
+def test_empty_route_polls_resets_on_leaving_select_route(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    empty_route = _make_route_frame([], [80, 90])
+    rest_frame = _make_rest_frame()
+    win_ctrl = FakeWindowController(
+        [empty_route, empty_route, rest_frame, empty_route, empty_route, empty_route]
+    )
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(window=WindowConfig(screenshot_interval_sec=0.0))
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        # First SELECT_ROUTE sees 2 empty polls (no fallback click yet)
+        assert runner.step_once() == "WAIT"
+        assert runner._empty_route_polls == 1
+        win_ctrl.advance()
+        assert runner.step_once() == "WAIT"
+        assert runner._empty_route_polls == 2
+        win_ctrl.advance()
+
+        # Settled REST frame transitions away from SELECT_ROUTE -> resets _empty_route_polls
+        assert runner.step_once() == "Rest -> Next"
+        assert runner._empty_route_polls == 0
+
+        # Subsequent SELECT_ROUTE requires 3 fresh empty polls before fallback click
+        assert runner.step_once() == "WAIT"
+        assert runner._empty_route_polls == 1
+        win_ctrl.advance()
+        assert runner.step_once() == "WAIT"
+        assert runner._empty_route_polls == 2
+        win_ctrl.advance()
+        res = runner.step_once()
+        assert "fallback" in res.lower()
+        assert runner._empty_route_polls == 0
+    finally:
+        logger.close()
+
+    assert input_ctrl.canonical_points == [(1720, 935), ROUTE_SELECT_BTN_PT]

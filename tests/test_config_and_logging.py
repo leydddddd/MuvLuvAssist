@@ -1,9 +1,10 @@
 from pathlib import Path
+import tomllib
 
 from PIL import Image
 import pytest
 
-from muvluv_assist.config import AppConfig, TuneUpRule, load_config
+from muvluv_assist.config import AppConfig, SupportConfig, TuneUpRule, load_config
 from muvluv_assist.logging_setup import AssistLogger
 
 
@@ -23,6 +24,8 @@ def test_load_default_config():
     assert cfg.runner.stop_hotkey == "F9"
     assert cfg.runner.stall_timeout_sec == pytest.approx(60.0)
     assert len(cfg.relic_priority) >= 1
+    assert cfg.support.type_priority == ["Physical", "EN", "Agile"]
+    assert SupportConfig().type_priority == ["Physical", "EN", "Agile"]
     assert cfg.tune_up.spend_mode in ("single", "multiple", "maximal")
     assert len(cfg.tune_up.priority_queue) >= 1
     assert isinstance(cfg.tune_up.priority_queue[0], TuneUpRule)
@@ -105,4 +108,80 @@ def test_logger_handles_rich_markup_like_strings(tmp_path):
     debug_txt = (tmp_path / "debug.log").read_text(encoding="utf-8")
     assert "OCR text=[/] and [/bold cyan]" in status_txt
     assert "text=[/dim] [/]" in debug_txt
+
+
+def test_pyproject_packaging_and_gitignore_entries():
+    root = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    req_deps = [
+        line.strip()
+        for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert pyproject["project"]["dependencies"] == req_deps
+    assert pyproject["project"]["scripts"]["muvluv-assist"] == "muvluv_assist.cli:main"
+    assert pyproject["tool"]["setuptools"]["packages"]["find"]["where"] == ["src"]
+
+    gitignore_lines = {
+        line.strip()
+        for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    assert {"*.egg-info/", "build/", "dist/"} <= gitignore_lines
+
+
+def test_load_config_preserves_defaults_on_none_sections(tmp_path):
+    cfg_path = tmp_path / "none_sections.yaml"
+    cfg_path.write_text(
+        "window:\nshop:\nrelic:\ntune_up:\nsupport:\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    defaults = AppConfig()
+    assert cfg.window == defaults.window
+    assert cfg.shop == defaults.shop
+    assert cfg.relic_priority == defaults.relic_priority
+    assert cfg.tune_up == defaults.tune_up
+    assert cfg.support == defaults.support
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "expected_key"),
+    [
+        ("bogus_top: 1\n", "bogus_top"),
+        ("shop:\n  bogus_shop: true\n", "bogus_shop"),
+        ("relic:\n  bogus_relic: []\n", "bogus_relic"),
+        (
+            "tune_up:\n  priority_queue:\n    - tab: Daily\n      item: Skill\n      bogus_rule: 42\n",
+            "bogus_rule",
+        ),
+    ],
+)
+def test_load_config_rejects_unknown_keys_with_value_error(
+    tmp_path, yaml_text: str, expected_key: str
+):
+    bad = tmp_path / "unknown.yaml"
+    bad.write_text(yaml_text, encoding="utf-8")
+    with pytest.raises(ValueError, match=expected_key):
+        load_config(bad)
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "[]\n",
+        "- item1\n- item2\n",
+        "\"just a string\"\n",
+        "shop: 123\n",
+        "relic: \"bad\"\n",
+        "tune_up:\n  priority_queue: \"not_a_list\"\n",
+        "tune_up:\n  priority_queue:\n    - \"not_a_dict\"\n",
+    ],
+)
+def test_load_config_rejects_non_mapping_root_and_sections(tmp_path, yaml_text: str):
+    bad = tmp_path / "non_mapping.yaml"
+    bad.write_text(yaml_text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(bad)
+
 

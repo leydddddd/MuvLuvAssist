@@ -176,6 +176,7 @@ class MazeRunner:
             return
         if self._check_rising_edge(self._pause_vk):
             self.paused = not self.paused
+            self.unknown_since = None
             verb = "Paused" if self.paused else "Resumed"
             self.logger.status(
                 f"[Run #{self.run_num}] {verb} via {self.cfg.runner.pause_hotkey}"
@@ -702,6 +703,8 @@ class MazeRunner:
         self._unknown_wait_logged = False
         if obs.state != ScreenState.COMBAT:
             self._combat_wait_logged = False
+        if obs.state != ScreenState.SELECT_ROUTE:
+            self._empty_route_polls = 0
 
         self._update_context_from_obs(obs)
         self._update_panel(obs.state.value)

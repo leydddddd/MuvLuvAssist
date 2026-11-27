@@ -1010,3 +1010,122 @@ def test_click_cooldown_retry_and_done_failure_logging(
             assert "Clicking Done" not in fail_log
         finally:
             logger_fail.close()
+
+
+def test_navigate_tab_and_subtab_failure_recovery(
+    ocr_engine: OcrEngine, tmp_path: Path
+):
+    logger = _make_logger(tmp_path)
+    try:
+        # 1. _navigate_tab returns tab_changed=False when both click attempts stay on a different active tab
+        f_daily = _make_synthetic_tuneup_frame(
+            ore=100,
+            mult="x1",
+            active_tab="Daily",
+            subtabs=["Skill Report I", "Skill Report II", "Disk", "Unit"],
+            active_subtab_idx=0,
+        )
+        rec_tab = RecordingInput(succeed=True)
+        spender_tab = TuneUpSpender(TuneUpConfig(), ocr_engine, rec_tab, logger, settle_sec=0.0)
+        res_frame, res_tab, tab_changed = spender_tab._navigate_tab(
+            "Mining", f_daily, "Daily", 800, CANONICAL_SIZE, lambda: f_daily
+        )
+        assert res_frame is f_daily
+        assert res_tab == "Daily"
+        assert tab_changed is False
+        assert len(rec_tab.clicks) == 2
+
+        # 2. _navigate_subtab returns assumed_subtab when click suppressed, and logs debug on unresolvable subtab
+        f_tg = _make_synthetic_tuneup_frame(
+            ore=100,
+            mult="x1",
+            active_tab="Type Gear",
+            subtabs=["Physical", "EN", "Agile"],
+            active_subtab_idx=0,
+        )
+        rec_sup = RecordingInput(succeed=False)
+        spender_sup = TuneUpSpender(TuneUpConfig(), ocr_engine, rec_sup, logger, settle_sec=0.0)
+        sub_frame, sub_name = spender_sup._navigate_subtab(
+            "EN", f_tg, "physical", 801, CANONICAL_SIZE, lambda: f_tg
+        )
+        assert sub_frame is f_tg
+        assert sub_name == "physical"
+
+        rec_miss = RecordingInput(succeed=True)
+        spender_miss = TuneUpSpender(TuneUpConfig(), ocr_engine, rec_miss, logger, settle_sec=0.0)
+        miss_frame, miss_name = spender_miss._navigate_subtab(
+            "Nonexistent Subtab", f_tg, "physical", 802, CANONICAL_SIZE, lambda: f_tg
+        )
+        assert miss_frame is f_tg
+        assert miss_name == "physical"
+        assert rec_miss.clicks == []
+    finally:
+        logger.close()
+
+    debug_txt = (tmp_path / "logs" / "debug.log").read_text(encoding="utf-8")
+    assert "Nonexistent Subtab" in debug_txt
+
+
+def test_spend_rule_loop_refreshes_final_level_and_guards_max_clicks_log(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    btn_tech = (906, 512)
+
+    def _run_case(
+        case_name: str, *, start_ore: int, cost: int, max_clicks: int
+    ) -> str:
+        log_dir = tmp_path / case_name
+        logger = AssistLogger(log_dir)
+        try:
+            cfg = TuneUpConfig(
+                spend_mode="single",
+                max_clicks_per_item=max_clicks,
+                priority_queue=[
+                    TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)")
+                ],
+            )
+            rec = RecordingInput()
+            spender = TuneUpSpender(cfg, ocr_engine, rec, logger, settle_sec=0.0)
+            state = {"ore": start_ore, "lvl": 8}
+
+            def on_click(xy: tuple[int, int]) -> None:
+                if xy == btn_tech and state["ore"] >= cost:
+                    state["ore"] -= cost
+                    state["lvl"] += 1
+
+            rec.on_click = on_click
+            monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+            monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: "x1")
+            monkeypatch.setattr(
+                spender,
+                "inspect_cards",
+                lambda _bgr: [
+                    TuneUpCard(
+                        title="Mining Rate (Technical Report)",
+                        level_text=f"Lv{state['lvl']}/20",
+                        button_state="action" if state["ore"] >= cost else "not_enough",
+                        button_xy=btn_tech,
+                        cost=cost if state["ore"] >= cost else None,
+                    )
+                ],
+            )
+            spender.run_spend_session(900, CANONICAL_SIZE, lambda: dummy)
+        finally:
+            logger.close()
+        return (log_dir / "status.log").read_text(encoding="utf-8")
+
+    # A. Final click drops ore to 0 before max_clicks -> logs Lv8/20 -> Lv9/20
+    log_zero = _run_case("ore_zero_final", start_ore=25, cost=25, max_clicks=5)
+    assert "(Lv8/20 -> Lv9/20)" in log_zero
+    assert "Hit max_clicks_per_item" not in log_zero
+
+    # B. Final click #max_clicks drops ore to 0 -> logs Lv8/20 -> Lv10/20 and NO false max_clicks warning
+    log_exact = _run_case("exact_max_and_zero", start_ore=50, cost=25, max_clicks=2)
+    assert "(Lv8/20 -> Lv10/20)" in log_exact
+    assert "Hit max_clicks_per_item" not in log_exact
+
+    # C. Hits max_clicks with remaining ore > 0 -> logs Lv8/20 -> Lv10/20 AND emits max_clicks warning
+    log_capped = _run_case("capped_with_ore_left", start_ore=80, cost=25, max_clicks=2)
+    assert "(Lv8/20 -> Lv10/20)" in log_capped
+    assert "Hit max_clicks_per_item=2" in log_capped

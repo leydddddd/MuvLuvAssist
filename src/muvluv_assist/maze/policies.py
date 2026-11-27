@@ -299,9 +299,11 @@ def choose_event_action(
 
     choices: list[tuple[int, Box, str]] = []
     for idx, box in enumerate(EVENT_CHOICE_BOXES):
-        is_white = classify_button_color(img, box) == "white"
+        btn_color = classify_button_color(img, box)
+        if btn_color == "disabled":
+            continue
         text = ocr.read_text(crop_canonical(img, box)).strip()
-        if is_white or text:
+        if btn_color == "white" or text:
             choices.append((idx, box, text))
 
     if not choices:
@@ -479,9 +481,11 @@ def choose_support_action(
 
         candidates: list[tuple[int, int, tuple[int, int]]] = []
         for idx, (card_box, join_box) in enumerate(_SUPPORT_LIST_CARDS):
-            is_pink = classify_button_color(img, join_box) == "pink"
+            btn_color = classify_button_color(img, join_box)
+            if btn_color == "disabled":
+                continue
             card_text = ocr.read_text(crop_canonical(img, card_box))
-            if not is_pink and "join" not in card_text.lower():
+            if btn_color != "pink" and "join" not in card_text.lower():
                 continue
             power_match = _POWER_RE.search(card_text)
             power = int(power_match.group(1).replace(",", "")) if power_match else 0

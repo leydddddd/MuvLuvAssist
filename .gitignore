@@ -7,3 +7,6 @@ explore_captures/
 .superpowers/
 .worktrees/
 *.log
+*.egg-info/
+build/
+dist/

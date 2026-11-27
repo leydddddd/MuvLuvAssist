@@ -246,6 +246,15 @@ def test_synthetic_relic_event_shop_and_support(ocr_engine: OcrEngine):
     assert choose_support_action(
         ScreenState.SUPPORT_TYPE, stype_bgr, ocr_engine, SupportConfig(enabled=False)
     )[0] == SUPPORT_LEAVE_PT
+    st_def_xy, st_def_desc = choose_support_action(
+        ScreenState.SUPPORT_TYPE,
+        stype_bgr,
+        ocr_engine,
+        SupportConfig(enabled=True),
+    )
+    assert 645 <= st_def_xy[0] <= 965 and 365 <= st_def_xy[1] <= 705
+    assert "PHYSICAL" in st_def_desc.upper()
+    assert "matched 'Physical'" in st_def_desc
     st_xy, st_desc = choose_support_action(
         ScreenState.SUPPORT_TYPE,
         stype_bgr,
@@ -422,6 +431,15 @@ def test_real_relic_event_shop_and_support(ocr_engine: OcrEngine):
     assert 1020 <= xy_type[0] <= 1340 and 365 <= xy_type[1] <= 705
     assert "EN" in desc_type.upper()
 
+    default_support_cfg = SupportConfig(enabled=True)
+    assert default_support_cfg.type_priority == ["Physical", "EN", "Agile"]
+    xy_def_type, desc_def_type = choose_support_action(
+        ScreenState.SUPPORT_TYPE, f0281, ocr_engine, default_support_cfg
+    )
+    assert 645 <= xy_def_type[0] <= 965 and 365 <= xy_def_type[1] <= 705
+    assert "PHYSICAL" in desc_def_type.upper()
+    assert "matched 'Physical'" in desc_def_type
+
     xy_join, desc_join = choose_support_action(ScreenState.SUPPORT_LIST, f0282, ocr_engine, en_cfg)
     assert 900 <= xy_join[0] <= 1190 and 580 <= xy_join[1] <= 655
     assert "Join" in desc_join and "10062" in desc_join
@@ -429,3 +447,75 @@ def test_real_relic_event_shop_and_support(ocr_engine: OcrEngine):
     xy_ok, desc_ok = choose_support_action(ScreenState.SELECT_HELPER, f0284, ocr_engine, en_cfg)
     assert xy_ok == (1702, 947)
     assert "OK" in desc_ok
+
+
+def test_disabled_event_and_support_list_buttons_skipped(ocr_engine: OcrEngine):
+    font_lg = ImageFont.load_default(size=28)
+    font_md = ImageFont.load_default(size=22)
+
+    # 1. EVENT: box 0 has disabled maroon fill with readable OCR text ("Take Ore"),
+    #    box 1 has active white fill ("Escape") -> must pick box 1 despite priority order.
+    ev_img = Image.new("RGB", CANONICAL_SIZE, (12, 12, 12))
+    ev_draw = ImageDraw.Draw(ev_img)
+    ev_draw.rectangle(
+        (EVENT_CHOICE_BOXES[0].x1, EVENT_CHOICE_BOXES[0].y1, EVENT_CHOICE_BOXES[0].x2, EVENT_CHOICE_BOXES[0].y2),
+        fill=(95, 45, 65),
+    )
+    ev_draw.text((EVENT_CHOICE_BOXES[0].x1 + 30, EVENT_CHOICE_BOXES[0].y1 + 22), "Take Ore", fill=(180, 170, 175), font=font_lg)
+    ev_draw.rectangle(
+        (EVENT_CHOICE_BOXES[1].x1, EVENT_CHOICE_BOXES[1].y1, EVENT_CHOICE_BOXES[1].x2, EVENT_CHOICE_BOXES[1].y2),
+        fill=(235, 240, 245),
+    )
+    ev_draw.text((EVENT_CHOICE_BOXES[1].x1 + 30, EVENT_CHOICE_BOXES[1].y1 + 22), "Escape", fill=(35, 45, 60), font=font_lg)
+    ev_xy, ev_desc = choose_event_action(
+        pil_to_bgr(ev_img), ocr_engine, EventConfig(priority=["Take Ore", "Escape"])
+    )
+    assert ev_xy == EVENT_CHOICE_BOXES[1].center
+    assert "Escape" in ev_desc
+
+    # All EVENT choice boxes disabled -> falls back to EVENT_CHOICE_BOXES[0]
+    ev_all_disabled = Image.new("RGB", CANONICAL_SIZE, (12, 12, 12))
+    ev_all_draw = ImageDraw.Draw(ev_all_disabled)
+    for box, text in zip(EVENT_CHOICE_BOXES, ("Take Ore", "Escape")):
+        ev_all_draw.rectangle((box.x1, box.y1, box.x2, box.y2), fill=(95, 45, 65))
+        ev_all_draw.text((box.x1 + 30, box.y1 + 22), text, fill=(180, 170, 175), font=font_lg)
+    fb_ev_xy, fb_ev_desc = choose_event_action(
+        pil_to_bgr(ev_all_disabled), ocr_engine, EventConfig(priority=["Escape", "Take Ore"])
+    )
+    assert fb_ev_xy == EVENT_CHOICE_BOXES[0].center
+    assert "fallback" in fb_ev_desc.lower()
+
+    # 2. SUPPORT_LIST: slot 0 has higher Power (15,000) + "Join" text on a disabled button,
+    #    slot 1 has lower Power (8,200) + pink Join button -> must skip slot 0 and pick slot 1.
+    sl_img = Image.new("RGB", CANONICAL_SIZE, (16, 40, 96))
+    sl_draw = ImageDraw.Draw(sl_img)
+    cards = [
+        ((565, 145), "15,000", (95, 45, 65)),
+        ((1215, 145), "8,200", (248, 82, 158)),
+    ]
+    for (x1, y1), power, btn_fill in cards:
+        sl_draw.rectangle((x1, y1, x1 + 630, y1 + 250), fill=(235, 240, 248))
+        sl_draw.text((x1 + 335, y1 + 125), f"Power {power}", fill=(25, 25, 35), font=font_md)
+        sl_draw.rectangle((x1 + 340, y1 + 175, x1 + 610, y1 + 240), fill=btn_fill)
+        sl_draw.text((x1 + 440, y1 + 190), "Join", fill=(255, 255, 255), font=font_md)
+
+    sl_xy, sl_desc = choose_support_action(
+        ScreenState.SUPPORT_LIST, pil_to_bgr(sl_img), ocr_engine, SupportConfig(enabled=True)
+    )
+    assert 1555 <= sl_xy[0] <= 1825 and 320 <= sl_xy[1] <= 386
+    assert "8200" in sl_desc
+
+    # All SUPPORT_LIST slots disabled -> returns Leave
+    sl_all_disabled = Image.new("RGB", CANONICAL_SIZE, (16, 40, 96))
+    sl_all_draw = ImageDraw.Draw(sl_all_disabled)
+    for (x1, y1), power in (((565, 145), "15,000"), ((1215, 145), "8,200")):
+        sl_all_draw.rectangle((x1, y1, x1 + 630, y1 + 250), fill=(235, 240, 248))
+        sl_all_draw.text((x1 + 335, y1 + 125), f"Power {power}", fill=(25, 25, 35), font=font_md)
+        sl_all_draw.rectangle((x1 + 340, y1 + 175, x1 + 610, y1 + 240), fill=(95, 45, 65))
+        sl_all_draw.text((x1 + 440, y1 + 190), "Join", fill=(180, 170, 175), font=font_md)
+
+    leave_xy, leave_desc = choose_support_action(
+        ScreenState.SUPPORT_LIST, pil_to_bgr(sl_all_disabled), ocr_engine, SupportConfig(enabled=True)
+    )
+    assert leave_xy == SUPPORT_LEAVE_PT
+    assert "Leave" in leave_desc

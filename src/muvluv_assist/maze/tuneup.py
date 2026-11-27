@@ -423,7 +423,13 @@ class TuneUpSpender:
             if detected_after is None or detected_after == canonical_tab:
                 return (frame, canonical_tab, True)
 
-        return (frame, _detect_active_tab(frame) or canonical_tab, True)
+        active = _detect_active_tab(frame)
+        if active is not None and active != canonical_tab:
+            self.logger.debug(
+                f"[Tune-up] Failed to switch to tab '{canonical_tab}' (active='{active}')"
+            )
+            return (frame, active, False)
+        return (frame, canonical_tab, True)
 
     def _navigate_subtab(
         self,
@@ -466,6 +472,10 @@ class TuneUpSpender:
                 target_xy = TUNEUP_SUBTAB_PTS[fallback_idx]
 
         if target_xy is None:
+            visible = [label for _, label, _ in labels if label]
+            self.logger.debug(
+                f"[Tune-up] Could not resolve sub-tab '{sub_tab}' from visible labels {visible}"
+            )
             return (frame, assumed_subtab)
 
         self.logger.debug(f"[Tune-up] Selecting sub-tab '{sub_tab}' at {target_xy}")
@@ -473,7 +483,10 @@ class TuneUpSpender:
             hwnd, target_xy, client_size, capture_fn
         )
         if not clicked:
-            return (frame, target_norm)
+            self.logger.debug(
+                f"[Tune-up] Sub-tab click suppressed for '{sub_tab}' at {target_xy}"
+            )
+            return (frame, assumed_subtab)
         return (next_frame, target_norm)
 
     def _ensure_rule_multiplier(
@@ -581,13 +594,16 @@ class TuneUpSpender:
                 )
                 continue
 
+            prev_tab = assumed_tab
             frame, assumed_tab, tab_changed = self._navigate_tab(
                 canonical_tab, frame, assumed_tab, hwnd, client_size, capture_fn
             )
             if frame is None:
                 return -1
-            if tab_changed:
+            if tab_changed or assumed_tab != prev_tab:
                 assumed_subtab = None
+            if assumed_tab != canonical_tab:
+                continue
 
             if canonical_tab == "Daily":
                 limit = self.read_daily_limit(frame)
@@ -759,6 +775,11 @@ class TuneUpSpender:
             if post_ore is not None:
                 ore = post_ore
 
+        if clicks_on_item > 0 and (ore <= 0 or clicks_on_item >= self.cfg.max_clicks_per_item):
+            final_card = _match_card_rule(self.inspect_cards(frame), rule.item)
+            if final_card is not None and final_card.level_text:
+                last_level = final_card.level_text
+
         if clicks_on_item > 0:
             lvl_span = (
                 f" ({first_level} -> {last_level})"
@@ -769,7 +790,7 @@ class TuneUpSpender:
                 f"[Tune-up | Ore: {start_ore} -> {ore}] Upgraded {rule.item}"
                 f"{lvl_span} in {clicks_on_item} click(s)"
             )
-        if clicks_on_item >= self.cfg.max_clicks_per_item:
+        if clicks_on_item >= self.cfg.max_clicks_per_item and (ore is None or ore > 0):
             self.logger.status(
                 f"[Tune-up | Ore: {ore}] Hit max_clicks_per_item={self.cfg.max_clicks_per_item} "
                 f"on {rule.item} -> advancing"

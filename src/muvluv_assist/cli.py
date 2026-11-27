@@ -6,6 +6,8 @@ import argparse
 from pathlib import Path
 import sys
 
+import yaml
+
 from muvluv_assist.config import AppConfig, load_config
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner
@@ -135,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = _load_app_config(args.config)
-    except (FileNotFoundError, ValueError, OSError) as exc:
+    except (FileNotFoundError, ValueError, OSError, yaml.YAMLError) as exc:
         print(f"Error loading config: {exc}", file=sys.stderr)
         return 1
 

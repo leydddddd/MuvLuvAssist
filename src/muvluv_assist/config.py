@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
+
+T = TypeVar("T")
 
 VALID_SPEND_MODES = ("single", "multiple", "maximal")
 VALID_START_AREA_MODES = ("current", "fixed")
@@ -102,7 +104,7 @@ class SupportConfig:
 
     enabled: bool = False
     type_priority: list[str] = field(
-        default_factory=lambda: ["Assault", "Support", "Guard"]
+        default_factory=lambda: ["Physical", "EN", "Agile"]
     )
 
 
@@ -157,43 +159,138 @@ class AppConfig:
     runner: RunnerConfig = field(default_factory=RunnerConfig)
 
 
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def _deep_merge(
+    base: dict[str, Any],
+    override: dict[str, Any],
+    *,
+    _path: str = "",
+) -> dict[str, Any]:
     """Recursively merge override mapping onto base mapping without mutating inputs."""
     merged = dict(base)
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _deep_merge(merged[key], value)
+        key_path = f"{_path}.{key}" if _path else str(key)
+        if key not in merged:
+            raise ValueError(f"Unknown configuration key: {key_path!r}")
+        base_val = merged[key]
+        if isinstance(base_val, dict):
+            if value is None:
+                continue
+            if not isinstance(value, dict):
+                raise ValueError(
+                    f"Configuration section {key_path!r} must be a mapping, got {type(value).__name__}"
+                )
+            merged[key] = _deep_merge(base_val, value, _path=key_path)
         else:
             merged[key] = value
     return merged
 
 
+def _construct_dataclass(cls: type[T], raw: Any, section_name: str) -> T:
+    if isinstance(raw, cls):
+        return raw
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Configuration section {section_name!r} must be a mapping, got {type(raw).__name__}"
+        )
+    allowed = {f.name for f in fields(cls)}
+    unknown = sorted(str(k) for k in raw if k not in allowed)
+    if unknown:
+        joined = ", ".join(f"{section_name}.{k}" for k in unknown)
+        raise ValueError(f"Unknown configuration key(s): {joined}")
+    missing = [
+        f.name
+        for f in fields(cls)
+        if f.default is MISSING and f.default_factory is MISSING and f.name not in raw
+    ]
+    if missing:
+        joined = ", ".join(f"{section_name}.{k}" for k in missing)
+        raise ValueError(f"Missing required configuration key(s): {joined}")
+    return cls(**raw)
+
+
+def _coerce_string_list(raw: Any, key_path: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ValueError(f"Configuration key {key_path!r} must be a list of strings")
+    return list(raw)
+
+
+def _section_dict(merged: dict[str, Any], section_name: str) -> dict[str, Any]:
+    raw = merged.get(section_name)
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Configuration section {section_name!r} must be a mapping, got {type(raw).__name__}"
+        )
+    return dict(raw)
+
+
 def _build_config(merged: dict[str, Any]) -> AppConfig:
     """Construct typed AppConfig dataclasses from a merged configuration dictionary."""
-    window_raw = dict(merged["window"])
-    canonical_size = window_raw["canonical_size"]
-    if not isinstance(canonical_size, (list, tuple)) or len(canonical_size) != 2:
-        raise ValueError("window.canonical_size must be a 2-element [width, height] sequence")
-    window_raw["canonical_size"] = (int(canonical_size[0]), int(canonical_size[1]))
+    if not isinstance(merged, dict):
+        raise ValueError(
+            f"Configuration root must be a mapping, got {type(merged).__name__}"
+        )
+    top_allowed = {f.name for f in fields(AppConfig)}
+    top_unknown = sorted(str(k) for k in merged if k not in top_allowed)
+    if top_unknown:
+        raise ValueError(f"Unknown configuration key(s): {', '.join(top_unknown)}")
 
-    tune_up_raw = dict(merged["tune_up"])
-    queue_raw = tune_up_raw.get("priority_queue") or []
-    tune_up_raw["priority_queue"] = [
-        entry if isinstance(entry, TuneUpRule) else TuneUpRule(**entry)
-        for entry in queue_raw
-    ]
+    window_raw = _section_dict(merged, "window")
+    if "canonical_size" in window_raw:
+        canonical_size = window_raw["canonical_size"]
+        if (
+            not isinstance(canonical_size, (list, tuple))
+            or len(canonical_size) != 2
+            or any(not isinstance(dim, int) or isinstance(dim, bool) for dim in canonical_size)
+        ):
+            raise ValueError("window.canonical_size must be a 2-element [width, height] sequence")
+        window_raw["canonical_size"] = (int(canonical_size[0]), int(canonical_size[1]))
+
+    section_list_fields = (
+        ("route", "priority"),
+        ("shop", "priority_relics"),
+        ("event", "priority"),
+        ("support", "type_priority"),
+    )
+    sections = {name: _section_dict(merged, name) for name, _ in section_list_fields}
+    for name, list_key in section_list_fields:
+        if list_key in sections[name]:
+            sections[name][list_key] = _coerce_string_list(
+                sections[name][list_key], f"{name}.{list_key}"
+            )
+
+    tune_up_raw = _section_dict(merged, "tune_up")
+    if "priority_queue" in tune_up_raw:
+        queue_raw = tune_up_raw["priority_queue"]
+        if queue_raw is None:
+            queue_raw = []
+        if not isinstance(queue_raw, list):
+            raise ValueError("tune_up.priority_queue must be a list of rule mappings")
+        tune_up_raw["priority_queue"] = [
+            _construct_dataclass(TuneUpRule, entry, f"tune_up.priority_queue[{idx}]")
+            for idx, entry in enumerate(queue_raw)
+        ]
 
     return AppConfig(
-        window=WindowConfig(**window_raw),
-        start_area=StartAreaConfig(**merged["start_area"]),
-        combat=CombatConfig(**merged["combat"]),
-        route=RouteConfig(**merged["route"]),
-        relic_priority=list(merged["relic_priority"] or []),
-        shop=ShopConfig(**merged["shop"]),
-        event=EventConfig(**merged["event"]),
-        support=SupportConfig(**merged["support"]),
-        tune_up=TuneUpConfig(**tune_up_raw),
-        runner=RunnerConfig(**merged["runner"]),
+        window=_construct_dataclass(WindowConfig, window_raw, "window"),
+        start_area=_construct_dataclass(
+            StartAreaConfig, _section_dict(merged, "start_area"), "start_area"
+        ),
+        combat=_construct_dataclass(
+            CombatConfig, _section_dict(merged, "combat"), "combat"
+        ),
+        route=_construct_dataclass(RouteConfig, sections["route"], "route"),
+        relic_priority=_coerce_string_list(merged.get("relic_priority"), "relic_priority"),
+        shop=_construct_dataclass(ShopConfig, sections["shop"], "shop"),
+        event=_construct_dataclass(EventConfig, sections["event"], "event"),
+        support=_construct_dataclass(SupportConfig, sections["support"], "support"),
+        tune_up=_construct_dataclass(TuneUpConfig, tune_up_raw, "tune_up"),
+        runner=_construct_dataclass(
+            RunnerConfig, _section_dict(merged, "runner"), "runner"
+        ),
     )
 
 
@@ -243,15 +340,30 @@ def validate_config(cfg: AppConfig) -> None:
 def load_config(path: Path) -> AppConfig:
     """Load YAML configuration from `path`, deep-merge over defaults, and validate."""
     raw_text = Path(path).read_text(encoding="utf-8")
-    loaded = yaml.safe_load(raw_text) or {}
+    loaded = yaml.safe_load(raw_text)
+    if loaded is None:
+        loaded = {}
     if not isinstance(loaded, dict):
         raise ValueError(f"Configuration root in {path} must be a mapping")
 
     override = dict(loaded)
     if "relic" in override:
         relic_section = override.pop("relic")
-        if isinstance(relic_section, dict) and "priority" in relic_section:
-            override.setdefault("relic_priority", relic_section["priority"])
+        if relic_section is not None:
+            if not isinstance(relic_section, dict):
+                raise ValueError(
+                    f"Configuration section 'relic' must be a mapping, got {type(relic_section).__name__}"
+                )
+            unknown_relic = sorted(str(k) for k in relic_section if k != "priority")
+            if unknown_relic:
+                joined = ", ".join(f"relic.{k}" for k in unknown_relic)
+                raise ValueError(f"Unknown configuration key(s): {joined}")
+            if "priority" in relic_section:
+                if "relic_priority" in override:
+                    raise ValueError(
+                        "Cannot specify both 'relic.priority' and 'relic_priority'"
+                    )
+                override["relic_priority"] = relic_section["priority"]
 
     defaults = asdict(AppConfig())
     merged = _deep_merge(defaults, override)

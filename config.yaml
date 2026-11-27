@@ -51,9 +51,9 @@ event:
 support:
   enabled: false
   type_priority:
-    - "Assault"
-    - "Support"
-    - "Guard"
+    - "Physical"
+    - "EN"
+    - "Agile"
 
 tune_up:
   enabled: true
