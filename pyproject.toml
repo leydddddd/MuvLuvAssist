@@ -15,11 +15,13 @@ dependencies = [
     "onnxruntime",
     "PyYAML",
     "rich",
+    "PySide6",
     "pytest",
 ]
 
 [project.scripts]
 muvluv-assist = "muvluv_assist.cli:main"
+muvluv-assist-ui = "muvluv_assist.ui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

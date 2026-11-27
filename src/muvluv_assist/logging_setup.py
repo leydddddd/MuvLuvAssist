@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 import logging
 from logging.handlers import RotatingFileHandler
@@ -19,7 +20,15 @@ _SAFE_TAG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 class AssistLogger:
     """Coordinates status.log, rotating debug.log, rich terminal output, and stall PNG dumps."""
 
-    def __init__(self, log_dir: Path, verbose: bool = False) -> None:
+    def __init__(
+        self,
+        log_dir: Path,
+        verbose: bool = False,
+        *,
+        on_status: Callable[[str], None] | None = None,
+        on_debug: Callable[[str], None] | None = None,
+        on_panel: Callable[[str], None] | None = None,
+    ) -> None:
         self.log_dir = Path(log_dir)
         self.stalls_dir = self.log_dir / "stalls"
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -28,6 +37,9 @@ class AssistLogger:
         self.verbose = verbose
         self.console = Console()
         self._last_panel_text: str | None = None
+        self._on_status = on_status
+        self._on_debug = on_debug
+        self._on_panel = on_panel
 
         formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
 
@@ -59,12 +71,16 @@ class AssistLogger:
         self._status_logger.info(msg)
         self._debug_logger.info(msg)
         self.console.print(f"[bold cyan][INFO][/bold cyan] {escape(msg)}")
+        if self._on_status is not None:
+            self._on_status(msg)
 
     def debug(self, msg: str) -> None:
         """Record low-level diagnostic details to debug.log (and console when verbose)."""
         self._debug_logger.debug(msg)
         if self.verbose:
             self.console.print(f"[dim][DEBUG] {escape(msg)}[/dim]")
+        if self._on_debug is not None:
+            self._on_debug(msg)
 
     def update_panel(
         self,
@@ -87,6 +103,8 @@ class AssistLogger:
         self.console.print(
             Panel(escape(summary), title="Muv-Luv Maze Dive", expand=False)
         )
+        if self._on_panel is not None:
+            self._on_panel(summary)
 
     def save_stall_frame(self, rgb_image: Image.Image, tag: str) -> Path:
         """Save an unrecognized or stalled RGB frame into `logs/stalls/`."""

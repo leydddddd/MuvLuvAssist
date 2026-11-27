@@ -57,6 +57,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=Path("logs"),
         help="Directory for status.log, debug.log, and stalls/ PNGs (default: logs).",
     )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Launch the PySide6 desktop UI instead of running headless in the terminal.",
+    )
     return parser
 
 
@@ -130,6 +135,11 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint supporting `--config`, `--dry-run`, `--max-runs`, `--calibrate-tuneup`, and `--verbose`."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.ui:
+        from muvluv_assist.ui.app import launch_ui
+
+        return launch_ui(config_path=args.config, log_dir=args.log_dir, verbose=args.verbose)
 
     if args.max_runs is not None and args.max_runs < 0:
         print("Error: --max-runs must be >= 0", file=sys.stderr)

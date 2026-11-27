@@ -370,3 +370,25 @@ def load_config(path: Path) -> AppConfig:
     cfg = _build_config(merged)
     validate_config(cfg)
     return cfg
+
+
+def _to_yaml_safe(value: Any) -> Any:
+    if isinstance(value, tuple):
+        return [_to_yaml_safe(item) for item in value]
+    if isinstance(value, list):
+        return [_to_yaml_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _to_yaml_safe(v) for k, v in value.items()}
+    return value
+
+
+def save_config(cfg: AppConfig, path: Path) -> None:
+    """Validate and serialize `cfg` to a UTF-8 YAML file readable by `load_config`."""
+    validate_config(cfg)
+    payload = _to_yaml_safe(asdict(cfg))
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )

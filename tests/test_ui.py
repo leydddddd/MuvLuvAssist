@@ -1,0 +1,171 @@
+"""Tests for PySide6 desktop UI, config round-tripping, and worker log streaming."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.ui.app import MainWindow, MazeWorker
+
+
+def _qt_app() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def test_save_config_round_trip_and_logger_callbacks(tmp_path: Path):
+    cfg = AppConfig()
+    cfg.start_area.mode = "fixed"
+    cfg.start_area.target_area = 20
+    cfg.combat.on_defeat = "stop"
+    cfg.tune_up.spend_mode = "multiple"
+    cfg.tune_up.priority_queue = [
+        TuneUpRule(tab="Daily", sub_tab="Skill Report I", item="Aggressive Skill Report I"),
+        TuneUpRule(tab="Mining", item="Mining Rate (Funds)"),
+    ]
+
+    out_yaml = tmp_path / "config.yaml"
+    save_config(cfg, out_yaml)
+    reloaded = load_config(out_yaml)
+
+    assert reloaded.window.canonical_size == (1920, 1013)
+    assert reloaded.start_area.mode == "fixed"
+    assert reloaded.start_area.target_area == 20
+    assert reloaded.combat.on_defeat == "stop"
+    assert reloaded.tune_up.spend_mode == "multiple"
+    assert reloaded.tune_up.priority_queue == cfg.tune_up.priority_queue
+
+    statuses: list[str] = []
+    debugs: list[str] = []
+    panels: list[str] = []
+    logger = AssistLogger(
+        tmp_path / "logs",
+        verbose=True,
+        on_status=statuses.append,
+        on_debug=debugs.append,
+        on_panel=panels.append,
+    )
+    try:
+        logger.status("hello")
+        logger.debug("dbg")
+        logger.update_panel(1, "020", "1/8", "100", "LOBBY", False)
+    finally:
+        logger.close()
+
+    assert statuses == ["hello"]
+    assert debugs == ["dbg"]
+    assert len(panels) == 1
+    assert "Area 020" in panels[0]
+
+
+def test_main_window_navigation_and_config_editing(tmp_path: Path):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.nav_buttons["Maze Dive"].isChecked()
+        assert len(win.tuneup_rows) == 6
+
+        for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Maze Dive"):
+            win.nav_buttons[tab_name].click()
+            app.processEvents()
+            assert win.nav_buttons[tab_name].isChecked()
+
+        win.start_area_input.setText("20")
+        win.area_mode_fixed.setChecked(True)
+        win.auto_skip_check.setChecked(False)
+        win.defeat_stop_radio.setChecked(True)
+        win.spend_mode_combo.setCurrentText("Multiple")
+        win.dry_run_check.setChecked(True)
+
+        initial_rows = len(win.tuneup_rows)
+        win.add_tuneup_row_btn.click()
+        assert len(win.tuneup_rows) == initial_rows + 1
+        win.tuneup_rows[-1].tab_combo.setCurrentText("Artifacts")
+        win.tuneup_rows[-1].item_combo.setCurrentText("Artifact - DEF")
+
+        win.save_current_config()
+        reloaded = load_config(cfg_path)
+        assert reloaded.start_area.mode == "fixed"
+        assert reloaded.start_area.target_area == 20
+        assert reloaded.combat.auto_skip is False
+        assert reloaded.combat.on_defeat == "stop"
+        assert reloaded.tune_up.spend_mode == "multiple"
+        assert reloaded.window.dry_run is True
+        assert reloaded.tune_up.priority_queue[-1].tab == "Artifacts"
+        assert reloaded.tune_up.priority_queue[-1].sub_tab == "Physical"
+        assert reloaded.tune_up.priority_queue[-1].item == "Artifact - DEF"
+    finally:
+        win.close()
+
+
+def test_main_window_worker_streams_logs_and_handles_pause_stop(tmp_path: Path):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    seen_pause: list[bool] = []
+
+    def fake_runner(cfg: AppConfig, logger: AssistLogger, hotkey_checker) -> int:
+        logger.status("Worker started")
+        logger.update_panel(1, "020", "1/8", "50", "LOBBY", False)
+        deadline = time.monotonic() + 3.0
+        pause_vk = 0x77
+        stop_vk = 0x78
+        while time.monotonic() < deadline:
+            if hotkey_checker(pause_vk):
+                seen_pause.append(True)
+                logger.update_panel(1, "020", "1/8", "50", "LOBBY", True)
+            if hotkey_checker(stop_vk):
+                logger.status("Worker stopped by signal")
+                return 0
+            time.sleep(0.02)
+        return 1
+
+    win = MainWindow(
+        config_path=cfg_path,
+        log_dir=tmp_path / "logs",
+        worker_factory=lambda cfg, log_dir, verbose: MazeWorker(
+            cfg,
+            log_dir,
+            verbose=verbose,
+            runner_fn=fake_runner,
+        ),
+    )
+    try:
+        win.start_runner()
+        assert not win.start_btn.isEnabled()
+        assert win.pause_btn.isEnabled()
+        assert win.stop_btn.isEnabled()
+
+        win.toggle_pause()
+        time.sleep(0.08)
+        win.stop_runner()
+
+        deadline = time.monotonic() + 3.0
+        while win._worker is not None and win._worker.isRunning() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+
+        assert seen_pause == [True]
+        log_text = win.log_output.toPlainText()
+        assert "Worker started" in log_text
+        assert "Worker stopped by signal" in log_text
+        assert win.start_btn.isEnabled()
+        assert not win.pause_btn.isEnabled()
+        assert not win.stop_btn.isEnabled()
+        assert "Finished (exit=0)" in win.status_label.text()
+    finally:
+        win.close()

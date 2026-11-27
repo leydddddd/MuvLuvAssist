@@ -5,4 +5,5 @@ rapidocr
 onnxruntime
 PyYAML
 rich
+PySide6
 pytest
