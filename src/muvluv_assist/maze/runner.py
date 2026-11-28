@@ -53,6 +53,8 @@ from muvluv_assist.win32.input import DryRunInputController, InputController
 from muvluv_assist.win32.window import GameWindowController
 
 _NEXT_CTA_PT: tuple[int, int] = (1720, 935)
+_TITLE_TOUCH_PT: tuple[int, int] = (960, 870)
+_SIGNIN_CLOSE_PT: tuple[int, int] = (960, 760)
 
 _NAMED_VK_MAP: dict[str, int] = {
     "ESC": 0x1B,
@@ -278,6 +280,23 @@ class MazeRunner:
         self.run_num += 1
         self._update_panel(state_label)
         return False
+
+    def _handle_title_screen(
+        self,
+        obs: ScreenObservation,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        if "failed" in obs.header_text.lower():
+            if not self._click(hwnd, _SIGNIN_CLOSE_PT, client_size):
+                return "WAIT"
+            self.logger.status(f"[Run #{self.run_num} | Nav] Sign-in error modal -> clicking Close")
+            return "Title -> Close sign-in error"
+
+        if not self._click(hwnd, _TITLE_TOUCH_PT, client_size):
+            return "WAIT"
+        self.logger.status(f"[Run #{self.run_num} | Nav] Title Screen -> clicking Touch to Start")
+        return "Title -> Touch to Start"
 
     def _handle_outside_maze(
         self,
@@ -728,6 +747,7 @@ class MazeRunner:
         self._update_panel(obs.state.value)
 
         handlers: dict[ScreenState, Callable[[], str]] = {
+            ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(obs, info.hwnd, client_size),
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
             ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
             ScreenState.LOBBY: lambda: self._handle_lobby(obs, info.hwnd, client_size, now, rgb_img),

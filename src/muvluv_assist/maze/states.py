@@ -44,6 +44,10 @@ _SUPPORT_CARD_JOIN_BOX = Box(960, 315, 1130, 390)
 _VICTORY_BANNER_BOX = Box(50, 0, 1860, 350)
 _VICTORY_REPORT_BOX = Box(380, 880, 720, 975)
 _DEFEAT_CENTER_BOX = Box(450, 150, 1470, 650)
+_SIGNIN_ERROR_TITLE_BOX = Box(620, 190, 1300, 275)
+_TITLE_TOUCH_BOX = Box(540, 810, 1380, 930)
+_TITLE_LOGO_BOX = Box(180, 15, 620, 145)
+_HOME_PROFILE_BOX = Box(135, 15, 630, 125)
 
 _OUTSIDE_BADGES = frozenset(
     {"group", "quest", "home", "episodes", "students", "items", "recruit", "shop"}
@@ -56,6 +60,7 @@ _SEARCH_AREA_RE = re.compile(r"Area\s*(\d+)", re.IGNORECASE)
 class ScreenState(str, Enum):
     """All recognized Maze Dive and outer-menu screen states."""
 
+    TITLE_SCREEN = "TITLE_SCREEN"
     PROMO_POPUP = "PROMO_POPUP"
     OUTSIDE_MAZE = "OUTSIDE_MAZE"
     LOBBY = "LOBBY"
@@ -106,6 +111,8 @@ def _is_split_scene(bgr: np.ndarray) -> bool:
 
 
 def _has_defeat_keyword(text_upper: str) -> bool:
+    if "SIGN IN FAILED" in text_upper or "CONNECTION FAILED" in text_upper:
+        return False
     return any(keyword in text_upper for keyword in _DEFEAT_KEYWORDS)
 
 
@@ -228,6 +235,14 @@ def classify_screen(
             ore=parse_int(ore_text),
             header_text="SEARCH RESULTS",
         )
+
+    home_profile = read_text_cached(_HOME_PROFILE_BOX).lower()
+    if "rank" in home_profile and ("power" in home_profile or "total" in home_profile):
+        return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text="Home")
+
+    signin_err = read_text_cached(_SIGNIN_ERROR_TITLE_BOX).lower()
+    if "sign in failed" in signin_err or "connection failed" in signin_err:
+        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="Sign in failed")
     if _has_defeat_keyword(header_upper):
         return ScreenObservation(state=ScreenState.DEFEAT, header_text=header)
     if "VICTORY" in header_upper:
@@ -282,5 +297,12 @@ def classify_screen(
     combat_hdr = read_text_cached(_COMBAT_TOP_BOX)
     if "TURN" in combat_hdr.upper() or "QUEST" in combat_hdr.upper():
         return ScreenObservation(state=ScreenState.COMBAT, header_text=combat_hdr)
+
+    title_touch = read_text_cached(_TITLE_TOUCH_BOX).lower()
+    if "touch to start" in title_touch:
+        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="TOUCH TO START")
+    title_logo = read_text_cached(_TITLE_LOGO_BOX).lower()
+    if "girls" in title_logo and "garden" in title_logo:
+        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="TOUCH TO START")
 
     return ScreenObservation(state=ScreenState.UNKNOWN, header_text=header or badge)

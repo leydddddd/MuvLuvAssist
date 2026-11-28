@@ -166,6 +166,7 @@ def test_synthetic_defeat_and_unknown_and_transition(ocr_engine: OcrEngine):
 
 def test_ocr_engine_custom_injection_and_enum_coverage():
     expected_states = {
+        "TITLE_SCREEN",
         "PROMO_POPUP",
         "OUTSIDE_MAZE",
         "LOBBY",

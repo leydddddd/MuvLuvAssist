@@ -1288,3 +1288,75 @@ def test_rest_two_phase_and_repeated_action_stall_guard(
         assert list((tmp_path / "logs2" / "stalls").glob("*_stuck_rest.png"))
     finally:
         logger2.close()
+
+
+def test_title_signin_home_quest_pathing_into_lobby(tmp_path: Path, ocr_engine: OcrEngine):
+    from PIL import ImageFont
+
+    font_lg = ImageFont.load_default(size=44)
+
+    def _make_signin_error() -> Image.Image:
+        img = Image.new("RGB", (1920, 1013), (95, 95, 95))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((450, 190, 1470, 275), fill=(15, 135, 245))
+        draw.text((780, 210), "Sign in failed", fill=(255, 255, 255), font=font_lg)
+        draw.rectangle((450, 275, 1470, 820), fill=(242, 244, 248))
+        draw.text((620, 460), "Connection failed", fill=(210, 40, 40), font=font_lg)
+        return img
+
+    def _make_title() -> Image.Image:
+        img = Image.new("RGB", (1920, 1013), (75, 55, 85))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((600, 160, 1320, 780), fill=(245, 200, 215))
+        draw.rectangle((180, 20, 620, 140), fill=(245, 240, 248))
+        draw.text((200, 50), "MUV-LUV GIRLS", fill=(20, 20, 30), font=font_lg)
+        draw.text((200, 95), "GARDEN X", fill=(20, 20, 30), font=font_lg)
+        draw.rectangle((540, 815, 1380, 925), fill=(220, 90, 145))
+        draw.text((700, 845), "TOUCH TO START", fill=(255, 255, 255), font=font_lg)
+        return img
+
+    def _make_home() -> Image.Image:
+        img = Image.new("RGB", (1920, 1013), (85, 115, 155))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((600, 160, 1400, 820), fill=(245, 225, 235))
+        draw.rectangle((140, 15, 620, 115), fill=(240, 245, 252))
+        draw.text((155, 40), "Rhine RANK 33 Total Power", fill=(20, 40, 70), font=font_lg)
+        return img
+
+    def _make_quest() -> Image.Image:
+        img = Image.new("RGB", (1920, 1013), (185, 165, 195))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((120, 160, 1050, 780), fill=(40, 60, 100))
+        draw.rectangle((1420, 160, 1820, 440), fill=(240, 245, 250))
+        draw.rectangle((140, 15, 420, 70), fill=(245, 245, 250))
+        draw.text((165, 22), "Quest", fill=(25, 35, 55), font=ImageFont.load_default(size=32))
+        return img
+
+    win_ctrl = FakeWindowController([_make_signin_error(), _make_title(), _make_home(), _make_quest()])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(window=WindowConfig(screenshot_interval_sec=0.0))
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Title -> Close sign-in error"
+        assert runner.step_once() == "Title -> Touch to Start"
+        assert runner.step_once() == "Nav -> Quest tab"
+        assert runner.step_once() == "Nav -> MAZE DIVE"
+    finally:
+        logger.close()
+
+    assert input_ctrl.canonical_points == [
+        (960, 760),
+        (960, 870),
+        BOTTOM_NAV_QUEST_PT,
+        QUEST_MAZE_DIVE_PT,
+    ]
