@@ -1,86 +1,107 @@
 window:
-  process_name: "muv_luv_girlsgardenx_cl.exe"
-  window_title: "MUV-LUV GIRLS GARDEN X"
-  canonical_size: [1920, 1013]
+  process_name: muv_luv_girlsgardenx_cl.exe
+  window_title: MUV-LUV GIRLS GARDEN X
+  canonical_size:
+  - 1920
+  - 1013
   screenshot_interval_sec: 0.7
   click_cooldown_sec: 0.6
   mouse_down_ms: 35
   dry_run: false
-
 start_area:
-  mode: "current"              # "current" | "fixed"
-  target_area: 23
-
+  mode: fixed
+  target_area: 20
 combat:
   auto_skip: true
   skip_retry_sec: 1.5
-  on_defeat: "retry"           # "retry" | "stop"
-
+  on_defeat: retry
 route:
   priority:
-    - "SHOP"
-    - "REST"
-    - "EVENT"
-    - "BATTLE"
-    - "RISKY_BATTLE"
-    - "SUPPORT"
-    - "BOSS_BATTLE"
+  - BATTLE
+  - RISKY_BATTLE
+  - SHOP
+  - REST
+  - EVENT
+  - SUPPORT
+  - BOSS_BATTLE
   rest_hp_threshold: 60
-
-relic:
-  priority:
-    - "Double Strike"
-    - "Explosion"
-    - "Boost Gear"
-    - "Reflect"
-
+relic_priority:
+- Double Strike
+- Explosion
+- Boost Gear
+- Reflect
 shop:
   enabled: true
   min_ore_keep: 100
-  buy_discounted: true
   priority_relics:
-    - "Vital Core"
-    - "Life Core"
-
+  - Vital Core
+  - Life Core
+  buy_discounted: true
 event:
   priority:
-    - "Take Ore"
-    - "Escape"
+  - Take Ore
+  - Escape
   escape_hp_threshold: 35
-
 support:
   enabled: false
   type_priority:
-    - "Physical"
-    - "EN"
-    - "Agile"
-
+  - Physical
+  - EN
+  - Agile
 tune_up:
   enabled: true
-  spend_mode: "maximal"        # "single" | "multiple" | "maximal"
-  multiple_label: "x10"
-  maximal_label: "Max"
+  spend_mode: maximal
+  multiple_label: x10
+  maximal_label: Max
   step_down_to_x1: true
   max_clicks_per_item: 25
   priority_queue:
-    - tab: "Daily"
-      sub_tab: "Skill Report I"
-      item: "Aggressive Skill Report I"
-    - tab: "Mining"
-      item: "Mining Rate (Training Report)"
-    - tab: "Mining"
-      item: "Mining Rate (Technical Report)"
-    - tab: "Mining"
-      item: "Mining Rate (Funds)"
-    - tab: "Artifacts"
-      sub_tab: "Physical"
-      item: "Artifact - ATK"
-    - tab: "Type Gear"
-      sub_tab: "Physical"
-      item: "Phys. Type Sensor"
-
+  - tab: Daily
+    item: Aggressive Skill Report I
+    sub_tab: Skill Report I
+    spend_mode: null
+  - tab: Mining
+    item: Mining Rate (Funds)
+    sub_tab: null
+    spend_mode: null
+  - tab: Mining
+    item: Mining Rate (Technical Report)
+    sub_tab: null
+    spend_mode: null
+  - tab: Mining
+    item: Mining Rate (Funds)
+    sub_tab: null
+    spend_mode: null
+  - tab: Artifacts
+    item: Artifact - ATK
+    sub_tab: Physical
+    spend_mode: null
+  - tab: Type Gear
+    item: Phys. Type Actuator
+    sub_tab: Physical
+    spend_mode: null
+  - tab: Type Gear
+    item: Phys. Type Sensor
+    sub_tab: Physical
+    spend_mode: null
+  - tab: Type Gear
+    item: EN Type Actuator
+    sub_tab: EN
+    spend_mode: null
+  - tab: Type Gear
+    item: EN Type Sensor
+    sub_tab: EN
+    spend_mode: null
+  - tab: Type Gear
+    item: Agile Type Actuator
+    sub_tab: Agile
+    spend_mode: null
+  - tab: Type Gear
+    item: Agile Type Sensor
+    sub_tab: Agile
+    spend_mode: null
 runner:
-  pause_hotkey: "F8"
-  stop_hotkey: "F9"
+  pause_hotkey: F8
+  stop_hotkey: F9
   stall_timeout_sec: 60.0
-  max_runs: 0                  # 0 = unlimited
+  max_runs: 0

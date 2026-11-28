@@ -1129,3 +1129,41 @@ def test_spend_rule_loop_refreshes_final_level_and_guards_max_clicks_log(
     log_capped = _run_case("capped_with_ore_left", start_ore=80, cost=25, max_clicks=2)
     assert "(Lv8/20 -> Lv10/20)" in log_capped
     assert "Hit max_clicks_per_item=2" in log_capped
+
+
+def test_type_gear_white_use_button_classified_as_action(tmp_path: Path):
+    img = Image.new("RGB", CANONICAL_SIZE, (220, 232, 245))
+    draw = ImageDraw.Draw(img)
+    slot = TUNEUP_CARD_SLOTS[0]
+    draw.rectangle((slot.x1 + 170, slot.y1 + 8, slot.x2 - 15, slot.y1 + 58), fill=(250, 250, 250))
+    draw.rectangle((slot.x1 + 435, slot.y1 + 52, slot.x2 - 12, slot.y2 - 14), fill=(245, 245, 245))
+    bgr = pil_to_bgr(img)
+
+    class _FakeOcr:
+        def read_text(self, crop: np.ndarray, enhance: bool = True) -> str:
+            h, w = crop.shape[:2]
+            if w > 450:
+                return "EN Type Sensor"
+            if w > 250:
+                return "Use 16"
+            return "Lv20/30"
+
+        def read_int(self, crop: np.ndarray) -> int | None:
+            return 16
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        spender = TuneUpSpender(
+            TuneUpConfig(),
+            _FakeOcr(),
+            RecordingInput(),
+            logger,
+            sleep_fn=lambda _sec: None,
+        )
+        cards = spender.inspect_cards(bgr)
+        assert len(cards) == 1
+        assert cards[0].title == "EN Type Sensor"
+        assert cards[0].button_state == "action"
+        assert cards[0].cost == 16
+    finally:
+        logger.close()

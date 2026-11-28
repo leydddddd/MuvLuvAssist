@@ -262,6 +262,11 @@ class TuneUpSpender:
         ):
             return ("action", self._read_card_cost(bgr, cost_box, btn_text))
 
+        if btn_color == "white" and "use" in btn_lower:
+            cost = self._read_card_cost(bgr, cost_box, btn_text)
+            if cost is not None and cost > 0:
+                return ("action", cost)
+
         return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
 
     def inspect_cards(self, bgr: np.ndarray) -> list[TuneUpCard]:

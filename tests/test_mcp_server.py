@@ -48,10 +48,11 @@ class _FakeInputCtrl:
     def __init__(self) -> None:
         self.clicks: list[tuple[int, int]] = []
 
-    def click_canonical(
+    def click_client(
         self, hwnd: int, xy: tuple[int, int], client_size: tuple[int, int]
-    ) -> None:
+    ) -> bool:
         self.clicks.append(xy)
+        return True
 
 
 def test_desktop_bridge_tools_and_mcp_server_app(tmp_path: Path):

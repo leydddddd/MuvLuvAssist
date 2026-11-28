@@ -124,7 +124,7 @@ class MuvLuvDesktopBridge:
         info = self.window_ctrl.find_window()
         if info is None:
             raise RuntimeError("Target game window not found")
-        self.input_ctrl.click_canonical(info.hwnd, (int(x), int(y)), info.client_size)
+        self.input_ctrl.click_client(info.hwnd, (int(x), int(y)), info.client_size)
         result: dict[str, Any] = {
             "clicked": [int(x), int(y)],
             "client_size": list(info.client_size),
