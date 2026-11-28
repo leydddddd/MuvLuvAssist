@@ -244,6 +244,22 @@ QListWidget {{
     border-radius: 8px;
     padding: 4px;
 }}
+QListWidget::item {{
+    padding: 3px 4px;
+    border-radius: 4px;
+}}
+QListWidget::indicator {{
+    width: 16px;
+    height: 16px;
+    border: 1px solid #67b6d6;
+    border-radius: 4px;
+    background-color: #eef9fc;
+}}
+QListWidget::indicator:checked {{
+    background-color: #06b6d4;
+    border: 1px solid #0891b2;
+    image: url("{_CHECK_SVG}");
+}}
 QScrollBar:vertical {{
     background: transparent;
     width: 8px;
@@ -689,7 +705,7 @@ class MainWindow(QMainWindow):
                 lbl = QLabel(self.log_panel)
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 scaled = pix.scaledToHeight(
-                    260, Qt.TransformationMode.SmoothTransformation
+                    305, Qt.TransformationMode.SmoothTransformation
                 )
                 lbl.setPixmap(scaled)
                 lbl.resize(scaled.size())
@@ -701,8 +717,13 @@ class MainWindow(QMainWindow):
     def _position_mascot(self) -> None:
         if self.mascot_label is None:
             return
-        x = max(8, self.log_panel.width() - self.mascot_label.width() - 6)
-        y = max(8, self.log_panel.height() - self.mascot_label.height() - 110)
+        box = self.log_output.geometry()
+        if box.width() > 0 and box.height() > 0:
+            x = max(box.left() + 4, box.right() - self.mascot_label.width() - 6)
+            y = max(box.top() + 4, box.bottom() - self.mascot_label.height() - 1)
+        else:
+            x = max(8, self.log_panel.width() - self.mascot_label.width() - 14)
+            y = max(8, self.log_panel.height() - self.mascot_label.height() - 120)
         self.mascot_label.move(x, y)
         self.mascot_label.lower()
 
