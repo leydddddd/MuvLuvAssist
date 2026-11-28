@@ -7,6 +7,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+import subprocess
 import sys
 import threading
 
@@ -357,6 +358,14 @@ QPushButton#WindowCtrlBtn:hover {{
 def _find_mascot_path() -> Path | None:
     for base in (Path.cwd(), *Path(__file__).resolve().parents):
         candidate = base / "mascot.png"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _find_rdp_script_path() -> Path | None:
+    for base in (Path.cwd(), *Path(__file__).resolve().parents):
+        candidate = base / "scripts" / "setup_local_rdp.ps1"
         if candidate.is_file():
             return candidate
     return None
@@ -831,11 +840,58 @@ class MainWindow(QMainWindow):
         extra_layout.addWidget(self.extracurricular_do_all)
         layout.addWidget(extra_box)
 
+        rdp_box = QGroupBox("Background Session (Local RDP)", page)
+        rdp_layout = QVBoxLayout(rdp_box)
+        host_row = QHBoxLayout()
+        host_row.addWidget(QLabel("Target Host:", rdp_box))
+        self.rdp_host_input = QLineEdit("127.0.0.1", rdp_box)
+        self.rdp_host_input.setPlaceholderText("127.0.0.1 or Hyper-V VM IP")
+        host_row.addWidget(self.rdp_host_input, 1)
+        rdp_layout.addLayout(host_row)
+
+        self.rdp_launch_btn = QPushButton("Setup & Launch Local RDP", rdp_box)
+        self.rdp_launch_btn.setObjectName("ActionSecondary")
+        self.rdp_launch_btn.clicked.connect(self.launch_local_rdp)
+        rdp_layout.addWidget(self.rdp_launch_btn)
+
+        rdp_note = QLabel(
+            "Triggers standard Windows UAC to enable RDP, create MuvLuvBot, "
+            "and open mstsc. Use a Hyper-V VM / 2nd PC IP to keep this desktop unlocked.",
+            rdp_box,
+        )
+        rdp_note.setWordWrap(True)
+        rdp_note.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #365066;")
+        rdp_layout.addWidget(rdp_note)
+        layout.addWidget(rdp_box)
+
         hint = QLabel("Note: Main automation is planned after Maze Dive verification.", page)
         hint.setStyleSheet("color: #4a5c70; font-style: italic;")
         layout.addWidget(hint)
         layout.addStretch(1)
         return page
+
+    def launch_local_rdp(self) -> None:
+        script_path = _find_rdp_script_path()
+        if script_path is None:
+            QMessageBox.warning(
+                self,
+                "RDP Script Not Found",
+                "Could not locate scripts/setup_local_rdp.ps1.",
+            )
+            return
+        host = self.rdp_host_input.text().strip() or "127.0.0.1"
+        safe_script = str(script_path).replace("'", "''")
+        safe_host = host.replace("'", "''")
+        inner = (
+            f"-NoProfile -ExecutionPolicy Bypass -File '{safe_script}' "
+            f"-TargetHost '{safe_host}' -EnableLocalRdp -CreateUser -Launch"
+        )
+        outer_cmd = f"Start-Process powershell -Verb RunAs -ArgumentList \"{inner}\""
+        try:
+            subprocess.Popen(["powershell", "-NoProfile", "-Command", outer_cmd])
+            self.append_log(f"[INFO] Launched Local RDP setup & mstsc for host={host}")
+        except OSError as exc:
+            QMessageBox.warning(self, "Local RDP Launch Failed", str(exc))
 
     def _build_coming_soon_page(self) -> QWidget:
         page = QWidget(self)

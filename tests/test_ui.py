@@ -172,3 +172,30 @@ def test_main_window_worker_streams_logs_and_handles_pause_stop(tmp_path: Path):
         assert "Finished (exit=0)" in win.status_label.text()
     finally:
         win.close()
+
+
+def test_main_tab_local_rdp_button_launches_elevated_script(tmp_path: Path, monkeypatch):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    launched: list[list[str]] = []
+    monkeypatch.setattr(
+        "muvluv_assist.ui.app.subprocess.Popen",
+        lambda cmd: launched.append(list(cmd)),
+    )
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.nav_buttons["Main"].click()
+        app.processEvents()
+        assert win.rdp_host_input.text() == "127.0.0.1"
+        win.rdp_host_input.setText("192.168.50.10")
+        win.rdp_launch_btn.click()
+        assert len(launched) == 1
+        joined = " ".join(launched[0])
+        assert "setup_local_rdp.ps1" in joined
+        assert "192.168.50.10" in joined
+        assert "-EnableLocalRdp -CreateUser -Launch" in joined
+    finally:
+        win.close()
