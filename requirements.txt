@@ -6,4 +6,5 @@ onnxruntime
 PyYAML
 rich
 PySide6
+mcp
 pytest
