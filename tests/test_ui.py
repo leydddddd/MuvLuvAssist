@@ -194,8 +194,8 @@ def test_main_tab_local_rdp_button_launches_elevated_script(tmp_path: Path, monk
         win.rdp_launch_btn.click()
         assert len(launched) == 1
         joined = " ".join(launched[0])
-        assert "setup_local_rdp.ps1" in joined
-        assert "192.168.50.10" in joined
-        assert "-EnableLocalRdp -CreateUser -Launch" in joined
+        assert "-EncodedCommand" in joined
+        assert "Start-Process powershell -Verb RunAs -Wait" in joined
+        assert "Requesting UAC elevation" in win.log_output.toPlainText()
     finally:
         win.close()

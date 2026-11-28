@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -650,6 +651,8 @@ class MazeWorker(QThread):
 class MainWindow(QMainWindow):
     """Main desktop window implementing the Muv-LuvAssist v1.0 mockup."""
 
+    rdp_log_signal = Signal(str)
+
     def __init__(
         self,
         config_path: Path | None = None,
@@ -677,6 +680,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(_APP_QSS)
 
         self._build_ui()
+        self.rdp_log_signal.connect(self.append_log)
         self.load_from_config(self.cfg)
 
     def _build_ui(self) -> None:
@@ -880,16 +884,42 @@ class MainWindow(QMainWindow):
             )
             return
         host = self.rdp_host_input.text().strip() or "127.0.0.1"
-        safe_script = str(script_path).replace("'", "''")
-        safe_host = host.replace("'", "''")
-        inner = (
-            f"-NoProfile -ExecutionPolicy Bypass -File '{safe_script}' "
-            f"-TargetHost '{safe_host}' -EnableLocalRdp -CreateUser -Launch"
+        rdp_log = (self.log_dir / "rdp_setup.log").resolve()
+        rdp_log.parent.mkdir(parents=True, exist_ok=True)
+        if rdp_log.exists():
+            rdp_log.unlink()
+
+        def _ps_quote(value: str) -> str:
+            return "'" + value.replace("'", "''") + "'"
+
+        inner_ps = (
+            f"& {_ps_quote(str(script_path.resolve()))} "
+            f"-TargetHost {_ps_quote(host)} "
+            f"-LogPath {_ps_quote(str(rdp_log))} "
+            f"-EnableLocalRdp -CreateUser -Launch"
         )
-        outer_cmd = f"Start-Process powershell -Verb RunAs -ArgumentList \"{inner}\""
+        encoded = base64.b64encode(inner_ps.encode("utf-16le")).decode("ascii")
+        outer_cmd = (
+            "Start-Process powershell -Verb RunAs -Wait "
+            f"-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'"
+        )
+        self.append_log(f"[INFO] [RDP] Requesting UAC elevation for host={host} (log: {rdp_log})")
         try:
-            subprocess.Popen(["powershell", "-NoProfile", "-Command", outer_cmd])
-            self.append_log(f"[INFO] Launched Local RDP setup & mstsc for host={host}")
+            proc = subprocess.Popen(["powershell", "-NoProfile", "-Command", outer_cmd])
+            # Poll rdp_setup.log in a lightweight daemon thread if this is a real Popen object.
+            if hasattr(proc, "wait"):
+                def _watch() -> None:
+                    proc.wait()
+                    if rdp_log.is_file():
+                        for line in rdp_log.read_text(encoding="utf-8", errors="replace").splitlines():
+                            if line.startswith("[RDP"):
+                                self.rdp_log_signal.emit(line)
+                    else:
+                        self.rdp_log_signal.emit(
+                            "[INFO] [RDP] Elevated window closed without log (UAC cancelled or closed)."
+                        )
+
+                threading.Thread(target=_watch, daemon=True).start()
         except OSError as exc:
             QMessageBox.warning(self, "Local RDP Launch Failed", str(exc))
 
