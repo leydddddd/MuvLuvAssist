@@ -1360,3 +1360,47 @@ def test_title_signin_home_quest_pathing_into_lobby(tmp_path: Path, ocr_engine: 
         BOTTOM_NAV_QUEST_PT,
         QUEST_MAZE_DIVE_PT,
     ]
+
+
+def test_maze_mode_normal_overlay_and_transient_click_error(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from PIL import ImageFont
+
+    font_lg = ImageFont.load_default(size=44)
+    img = Image.new("RGB", (1920, 1013), (65, 75, 95))
+    draw = ImageDraw.Draw(img)
+    # Top-right white X matching PROMO_CLOSE_X region
+    draw.line((1805, 62, 1857, 108), fill=(255, 255, 255), width=12)
+    draw.line((1805, 108, 1857, 62), fill=(255, 255, 255), width=12)
+    # Left NORMAL card label inside _MAZE_MODE_NORMAL_BOX (485, 690, 945, 815)
+    draw.rectangle((485, 185, 945, 815), fill=(235, 242, 250))
+    draw.text((545, 735), "NORMAL", fill=(10, 120, 210), font=font_lg)
+
+    win_ctrl = FakeWindowController([img, img])
+    calls = {"n": 0}
+
+    class FlakyInput:
+        def click_client(self, hwnd, xy, client_size):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("Failed to set foreground window")
+            return True
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            FlakyInput(),
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        # First attempt hits transient OSError -> WAIT without crashing
+        assert runner.step_once() == "WAIT"
+        # Second attempt succeeds -> clicks NORMAL card
+        assert runner.step_once() == "Nav -> Maze Mode NORMAL"
+    finally:
+        logger.close()

@@ -55,6 +55,7 @@ from muvluv_assist.win32.window import GameWindowController
 _NEXT_CTA_PT: tuple[int, int] = (1720, 935)
 _TITLE_TOUCH_PT: tuple[int, int] = (960, 870)
 _SIGNIN_CLOSE_PT: tuple[int, int] = (960, 760)
+_MAZE_MODE_NORMAL_PT: tuple[int, int] = (720, 500)
 
 _NAMED_VK_MAP: dict[str, int] = {
     "ESC": 0x1B,
@@ -207,7 +208,13 @@ class MazeRunner:
         canonical_xy: tuple[int, int],
         client_size: tuple[int, int],
     ) -> bool:
-        clicked = self.input_ctrl.click_client(hwnd, canonical_xy, client_size)
+        try:
+            clicked = self.input_ctrl.click_client(hwnd, canonical_xy, client_size)
+        except OSError as exc:
+            self.logger.debug(
+                f"[Run #{self.run_num}] Transient input error at {canonical_xy} ({exc}) -> retrying"
+            )
+            return False
         if not clicked:
             self.logger.debug(
                 f"[Run #{self.run_num}] Click at {canonical_xy} suppressed by cooldown"
@@ -306,6 +313,14 @@ class MazeRunner:
     ) -> str:
         if self._finalize_pending_run(ScreenState.OUTSIDE_MAZE.value):
             return "STOP"
+
+        if "maze mode" in obs.header_text.lower():
+            if not self._click(hwnd, _MAZE_MODE_NORMAL_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Nav] Maze Mode -> clicking NORMAL"
+            )
+            return "Nav -> Maze Mode NORMAL"
 
         if "quest" in obs.header_text.lower():
             if not self._click(hwnd, QUEST_MAZE_DIVE_PT, client_size):

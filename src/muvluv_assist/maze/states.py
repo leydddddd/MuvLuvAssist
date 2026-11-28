@@ -48,6 +48,7 @@ _SIGNIN_ERROR_TITLE_BOX = Box(620, 190, 1300, 275)
 _TITLE_TOUCH_BOX = Box(540, 810, 1380, 930)
 _TITLE_LOGO_BOX = Box(180, 15, 620, 145)
 _HOME_PROFILE_BOX = Box(135, 15, 630, 125)
+_MAZE_MODE_NORMAL_BOX = Box(485, 690, 945, 815)
 
 _OUTSIDE_BADGES = frozenset(
     {"group", "quest", "home", "episodes", "students", "items", "recruit", "shop"}
@@ -178,6 +179,8 @@ def classify_screen(
 
     # Promo overlays can sit on top of Lobby ("Maze Dive" badge still visible behind them).
     if has_close_x_top_right(bgr):
+        if "normal" in read_text_cached(_MAZE_MODE_NORMAL_BOX).lower():
+            return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text="Maze Mode")
         promo_title = read_text_cached(_PROMO_TITLE_BOX)
         return ScreenObservation(
             state=ScreenState.PROMO_POPUP,

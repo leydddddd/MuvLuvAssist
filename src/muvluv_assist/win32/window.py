@@ -611,6 +611,9 @@ class CtypesWin32Api:
             raise OSError(f"Window hwnd={hwnd} does not exist")
         ok = self._attach_and_set_foreground(int(hwnd))
         if not ok and self.get_foreground() != int(hwnd):
+            time.sleep(0.015)
+            ok = self._attach_and_set_foreground(int(hwnd))
+        if not ok and self.get_foreground() != int(hwnd):
             raise OSError(f"Failed to set foreground window to hwnd={hwnd}")
 
     def restore_foreground(self, hwnd: int) -> None:
