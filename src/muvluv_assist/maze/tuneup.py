@@ -8,6 +8,7 @@ import re
 import time
 from typing import Literal
 
+import cv2
 import numpy as np
 
 from muvluv_assist.config import TuneUpConfig, TuneUpRule
@@ -195,7 +196,12 @@ class TuneUpSpender:
     def read_ore(self, bgr: np.ndarray) -> int | None:
         """Read the current Tatsumiya Ore balance from the top-right pill."""
         img = _validate_bgr(bgr)
-        return self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
+        val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
+        if val is not None:
+            return val
+        tight = crop_canonical(img, Box(1755, 48, 1850, 102))
+        padded = cv2.copyMakeBorder(tight, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
+        return self.ocr.read_int(padded)
 
     def read_multiplier(self, bgr: np.ndarray) -> str:
         """Read and normalize the active Multiplier pill label (`x1`, `x10`, `Max`, etc.)."""
@@ -264,7 +270,7 @@ class TuneUpSpender:
 
         if btn_color == "white" and "use" in btn_lower:
             cost = self._read_card_cost(bgr, cost_box, btn_text)
-            if cost is not None and cost > 0:
+            if cost is None or cost > 0:
                 return ("action", cost)
 
         return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))

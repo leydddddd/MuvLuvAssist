@@ -1252,3 +1252,41 @@ def test_post_queue_type_gear_sweep_spends_remaining_ore_to_zero(
         assert TUNEUP_DONE_PT in clicked
     finally:
         logger.close()
+
+
+def test_type_gear_white_use_with_unreadable_single_digit_cost_is_action(tmp_path: Path):
+    img = Image.new("RGB", CANONICAL_SIZE, (220, 232, 245))
+    draw = ImageDraw.Draw(img)
+    slot = TUNEUP_CARD_SLOTS[2]
+    draw.rectangle((slot.x1 + 170, slot.y1 + 8, slot.x2 - 15, slot.y1 + 58), fill=(250, 250, 250))
+    draw.rectangle((slot.x1 + 435, slot.y1 + 52, slot.x2 - 12, slot.y2 - 14), fill=(245, 245, 245))
+    bgr = pil_to_bgr(img)
+
+    class _FakeOcr:
+        def read_text(self, crop: np.ndarray, enhance: bool = True) -> str:
+            h, w = crop.shape[:2]
+            if w > 450:
+                return "Phys. Type Battery"
+            if w > 250:
+                return "Use"
+            return "Lv14/30"
+
+        def read_int(self, crop: np.ndarray) -> int | None:
+            return None
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        spender = TuneUpSpender(
+            TuneUpConfig(),
+            _FakeOcr(),  # type: ignore[arg-type]
+            RecordingInput(),
+            logger,
+            sleep_fn=lambda _sec: None,
+        )
+        cards = spender.inspect_cards(bgr)
+        assert len(cards) == 1
+        assert cards[0].title == "Phys. Type Battery"
+        assert cards[0].button_state == "action"
+        assert cards[0].cost is None
+    finally:
+        logger.close()
