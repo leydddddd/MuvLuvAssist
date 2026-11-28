@@ -93,9 +93,15 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         win.dry_run_check.setChecked(True)
 
         initial_rows = len(win.tuneup_rows)
+        # Mining row hides sub-tab (2 columns); Daily/Type Gear/Artifacts show sub-tab (3 columns)
+        assert win.tuneup_rows[1].subtab_combo.isHidden()
+        assert not win.tuneup_rows[0].subtab_combo.isHidden()
+
         win.add_tuneup_row_btn.click()
         assert len(win.tuneup_rows) == initial_rows + 1
         win.tuneup_rows[-1].tab_combo.setCurrentText("Artifacts")
+        assert not win.tuneup_rows[-1].subtab_combo.isHidden()
+        win.tuneup_rows[-1].subtab_combo.setCurrentText("EN")
         win.tuneup_rows[-1].item_combo.setCurrentText("Artifact - DEF")
 
         win.save_current_config()
@@ -107,7 +113,7 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         assert reloaded.tune_up.spend_mode == "multiple"
         assert reloaded.window.dry_run is True
         assert reloaded.tune_up.priority_queue[-1].tab == "Artifacts"
-        assert reloaded.tune_up.priority_queue[-1].sub_tab == "Physical"
+        assert reloaded.tune_up.priority_queue[-1].sub_tab == "EN"
         assert reloaded.tune_up.priority_queue[-1].item == "Artifact - DEF"
     finally:
         win.close()

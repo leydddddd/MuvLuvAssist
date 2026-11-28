@@ -74,48 +74,103 @@ _ALL_RELICS: tuple[str, ...] = (
 )
 
 _TUNEUP_TABS: tuple[str, ...] = ("Daily", "Type Gear", "Mining", "Artifacts")
-_TUNEUP_ITEMS_BY_TAB: dict[str, tuple[str, ...]] = {
-    "Daily": (
+_SUBTABS_BY_TAB: dict[str, tuple[str, ...]] = {
+    "Daily": ("Skill Report I", "Skill Report II", "Disk", "Unit"),
+    "Type Gear": ("Physical", "EN", "Agile"),
+    "Mining": (),
+    "Artifacts": ("Physical", "EN", "Agile"),
+}
+_TUNEUP_ITEMS_BY_TAB_SUBTAB: dict[tuple[str, str], tuple[str, ...]] = {
+    ("Daily", "Skill Report I"): (
         "Aggressive Skill Report I",
-        "Skill Report I",
-        "Skill Report II",
-        "Disk",
-        "Unit",
+        "Smart Skill Report I",
+        "Shy Skill Report I",
+        "Cute Skill Report I",
+        "Comical Skill Report I",
+        "Clever Skill Report I",
     ),
-    "Type Gear": (
+    ("Daily", "Skill Report II"): (
+        "Aggressive Skill Report II",
+        "Smart Skill Report II",
+        "Shy Skill Report II",
+        "Cute Skill Report II",
+        "Comical Skill Report II",
+        "Clever Skill Report II",
+    ),
+    ("Daily", "Disk"): ("Disk",),
+    ("Daily", "Unit"): ("Unit",),
+    ("Type Gear", "Physical"): (
         "Phys. Type Sensor",
         "Phys. Type Actuator",
+        "Phys. Type Battery",
+        "Phys. Type Jet Engine",
+    ),
+    ("Type Gear", "EN"): (
         "EN Type Sensor",
         "EN Type Actuator",
+        "EN Type Battery",
+        "EN Type Jet Engine",
+    ),
+    ("Type Gear", "Agile"): (
         "Agile Type Sensor",
         "Agile Type Actuator",
+        "Agile Type Battery",
+        "Agile Type Jet Engine",
     ),
-    "Mining": (
+    ("Mining", ""): (
+        "Mining Rate (Funds)",
         "Mining Rate (Training Report)",
         "Mining Rate (Technical Report)",
-        "Mining Rate (Funds)",
     ),
-    "Artifacts": (
+    ("Artifacts", "Physical"): (
+        "Artifact - HP",
         "Artifact - ATK",
         "Artifact - DEF",
+        "Artifact - AS",
+        "Artifact - CRT",
+    ),
+    ("Artifacts", "EN"): (
         "Artifact - HP",
+        "Artifact - ATK",
+        "Artifact - DEF",
+        "Artifact - AS",
+        "Artifact - CRT",
+    ),
+    ("Artifacts", "Agile"): (
+        "Artifact - HP",
+        "Artifact - ATK",
+        "Artifact - DEF",
+        "Artifact - AS",
+        "Artifact - CRT",
     ),
 }
 _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
     "Aggressive Skill Report I": "Skill Report I",
-    "Skill Report I": "Skill Report I",
-    "Skill Report II": "Skill Report II",
+    "Smart Skill Report I": "Skill Report I",
+    "Shy Skill Report I": "Skill Report I",
+    "Cute Skill Report I": "Skill Report I",
+    "Comical Skill Report I": "Skill Report I",
+    "Clever Skill Report I": "Skill Report I",
+    "Aggressive Skill Report II": "Skill Report II",
     "Disk": "Disk",
     "Unit": "Unit",
     "Phys. Type Sensor": "Physical",
     "Phys. Type Actuator": "Physical",
+    "Phys. Type Battery": "Physical",
+    "Phys. Type Jet Engine": "Physical",
     "EN Type Sensor": "EN",
     "EN Type Actuator": "EN",
+    "EN Type Battery": "EN",
+    "EN Type Jet Engine": "EN",
     "Agile Type Sensor": "Agile",
     "Agile Type Actuator": "Agile",
+    "Agile Type Battery": "Agile",
+    "Agile Type Jet Engine": "Agile",
+    "Artifact - HP": "Physical",
     "Artifact - ATK": "Physical",
     "Artifact - DEF": "Physical",
-    "Artifact - HP": "Physical",
+    "Artifact - AS": "Physical",
+    "Artifact - CRT": "Physical",
 }
 
 _UI_DIR = Path(__file__).resolve().parent
@@ -469,7 +524,7 @@ class PriorityListEditor(QWidget):
 
 
 class TuneUpQueueRow(QWidget):
-    """Single `(Tab, Item)` dropdown row for the Tune-up priority queue."""
+    """Dynamic 2-column (`Mining`) or 3-column (`Tab`, `Sub-Tab`, `Item`) priority row."""
 
     remove_requested = Signal(object)
 
@@ -482,7 +537,6 @@ class TuneUpQueueRow(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._explicit_sub_tab = sub_tab
         self._spend_mode = spend_mode
 
         layout = QHBoxLayout(self)
@@ -493,7 +547,10 @@ class TuneUpQueueRow(QWidget):
         self.tab_combo.addItems(list(_TUNEUP_TABS))
         if tab in _TUNEUP_TABS:
             self.tab_combo.setCurrentText(tab)
-        self.tab_combo.setMinimumWidth(120)
+        self.tab_combo.setMinimumWidth(105)
+
+        self.subtab_combo = QComboBox(self)
+        self.subtab_combo.setMinimumWidth(120)
 
         self.item_combo = QComboBox(self)
         self.item_combo.setEditable(True)
@@ -506,18 +563,46 @@ class TuneUpQueueRow(QWidget):
         self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self))
 
         layout.addWidget(self.tab_combo)
+        layout.addWidget(self.subtab_combo)
         layout.addWidget(self.item_combo, 1)
         layout.addWidget(self.remove_btn)
 
-        self._populate_items(self.tab_combo.currentText(), selected_item=item)
+        initial_subtab = _infer_sub_tab(self.tab_combo.currentText(), item, sub_tab)
+        self._populate_subtabs(self.tab_combo.currentText(), selected_subtab=initial_subtab)
+        self._populate_items(
+            self.tab_combo.currentText(),
+            self.subtab_combo.currentText() if not self.subtab_combo.isHidden() else "",
+            selected_item=item,
+        )
         self.tab_combo.currentTextChanged.connect(self._on_tab_changed)
+        self.subtab_combo.currentTextChanged.connect(self._on_subtab_changed)
 
     def _on_tab_changed(self, new_tab: str) -> None:
-        self._explicit_sub_tab = None
-        self._populate_items(new_tab, selected_item=None)
+        self._populate_subtabs(new_tab, selected_subtab=None)
+        active_sub = self.subtab_combo.currentText() if not self.subtab_combo.isHidden() else ""
+        self._populate_items(new_tab, active_sub, selected_item=None)
 
-    def _populate_items(self, tab: str, selected_item: str | None) -> None:
-        choices = list(_TUNEUP_ITEMS_BY_TAB.get(tab, ()))
+    def _on_subtab_changed(self, new_subtab: str) -> None:
+        self._populate_items(self.tab_combo.currentText(), new_subtab, selected_item=None)
+
+    def _populate_subtabs(self, tab: str, selected_subtab: str | None) -> None:
+        subtabs = list(_SUBTABS_BY_TAB.get(tab, ()))
+        self.subtab_combo.blockSignals(True)
+        self.subtab_combo.clear()
+        if not subtabs:
+            self.subtab_combo.setVisible(False)
+            self.subtab_combo.blockSignals(False)
+            return
+        self.subtab_combo.setVisible(True)
+        if selected_subtab and selected_subtab not in subtabs:
+            subtabs.insert(0, selected_subtab)
+        self.subtab_combo.addItems(subtabs)
+        if selected_subtab:
+            self.subtab_combo.setCurrentText(selected_subtab)
+        self.subtab_combo.blockSignals(False)
+
+    def _populate_items(self, tab: str, sub_tab: str, selected_item: str | None) -> None:
+        choices = list(_TUNEUP_ITEMS_BY_TAB_SUBTAB.get((tab, sub_tab), ()))
         if selected_item and selected_item not in choices:
             choices.insert(0, selected_item)
         self.item_combo.blockSignals(True)
@@ -530,7 +615,10 @@ class TuneUpQueueRow(QWidget):
     def to_rule(self) -> TuneUpRule:
         tab = self.tab_combo.currentText().strip() or "Daily"
         item = self.item_combo.currentText().strip() or "Aggressive Skill Report I"
-        sub_tab = _infer_sub_tab(tab, item, self._explicit_sub_tab)
+        if not _SUBTABS_BY_TAB.get(tab):
+            sub_tab = None
+        else:
+            sub_tab = self.subtab_combo.currentText().strip() or None
         return TuneUpRule(
             tab=tab,
             item=item,
@@ -673,7 +761,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v1.2.1")
+        self.setWindowTitle("Muv-LuvAssist v1.2.2")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(1060, 640)
@@ -754,7 +842,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v1.2.1  |  28 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v1.2.2  |  28 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
