@@ -28,6 +28,9 @@ muvluv-assist-mcp = "muvluv_assist.mcp_server:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"muvluv_assist.ui" = ["*.svg"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

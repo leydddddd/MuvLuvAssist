@@ -116,29 +116,33 @@ _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
     "Artifact - HP": "Physical",
 }
 
-_APP_QSS = """
-QWidget#RootWidget {
+_UI_DIR = Path(__file__).resolve().parent
+_CHEVRON_SVG = (_UI_DIR / "chevron_down.svg").as_posix()
+_CHECK_SVG = (_UI_DIR / "check.svg").as_posix()
+
+_APP_QSS = f"""
+QWidget#RootWidget {{
     background: transparent;
     color: #162433;
-    font-family: "Segoe UI", sans-serif;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
     font-size: 13px;
-}
-QFrame#GlassContainer {
+}}
+QFrame#GlassContainer {{
     background-color: rgba(216, 236, 252, 242);
     border: 1px solid rgba(110, 172, 224, 210);
     border-radius: 14px;
-}
-QFrame#HeaderBar {
+}}
+QFrame#HeaderBar {{
     background-color: rgba(232, 245, 255, 230);
     border: 1px solid rgba(140, 194, 235, 165);
     border-radius: 10px;
-}
-QFrame#NavPanel, QFrame#CenterPanel, QFrame#LogPanel {
+}}
+QFrame#NavPanel, QFrame#CenterPanel, QFrame#LogPanel {{
     background-color: rgba(228, 243, 254, 222);
     border: 1px solid rgba(136, 190, 232, 165);
     border-radius: 10px;
-}
-QPushButton#NavButton {
+}}
+QPushButton#NavButton {{
     background-color: rgba(208, 227, 244, 180);
     border: 1px solid rgba(145, 192, 228, 150);
     border-radius: 8px;
@@ -147,19 +151,19 @@ QPushButton#NavButton {
     color: #3b5066;
     font-size: 13.5px;
     font-weight: 500;
-}
-QPushButton#NavButton:hover {
+}}
+QPushButton#NavButton:hover {{
     background-color: rgba(192, 221, 244, 210);
     color: #132538;
-}
-QPushButton#NavButton:checked {
+}}
+QPushButton#NavButton:checked {{
     background-color: rgba(196, 233, 248, 235);
     border: 1px solid rgba(6, 182, 212, 175);
     border-left: 5px solid #06b6d4;
     color: #0e2438;
     font-weight: 600;
-}
-QGroupBox {
+}}
+QGroupBox {{
     background-color: rgba(238, 248, 255, 215);
     border: 1px solid rgba(132, 188, 232, 160);
     border-radius: 10px;
@@ -167,121 +171,170 @@ QGroupBox {
     padding: 12px 12px 10px 12px;
     font-weight: 600;
     color: #152b40;
-}
-QGroupBox::title {
+}}
+QGroupBox::title {{
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 12px;
     padding: 0 6px;
     color: #0e7490;
-}
-QCheckBox, QRadioButton {
+}}
+QCheckBox, QRadioButton {{
     spacing: 8px;
     color: #182b3d;
-}
-QCheckBox::indicator, QRadioButton::indicator {
+}}
+QCheckBox::indicator, QRadioButton::indicator {{
     width: 16px;
     height: 16px;
     border: 1px solid #67b6d6;
     background-color: #eef9fc;
-}
-QCheckBox::indicator {
+}}
+QCheckBox::indicator {{
     border-radius: 4px;
-}
-QRadioButton::indicator {
+}}
+QRadioButton::indicator {{
     border-radius: 8px;
-}
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+}}
+QCheckBox::indicator:checked {{
     background-color: #06b6d4;
     border: 1px solid #0891b2;
-}
-QLineEdit, QComboBox {
+    image: url("{_CHECK_SVG}");
+}}
+QRadioButton::indicator:checked {{
+    background-color: #06b6d4;
+    border: 3px solid #eef9fc;
+}}
+QLineEdit, QComboBox {{
     background-color: #eaf7fb;
     border: 1px solid #9fd0e6;
     border-radius: 7px;
     padding: 5px 10px;
     color: #15283a;
-}
-QLineEdit:focus, QComboBox:focus {
+}}
+QLineEdit:focus, QComboBox:focus {{
     border: 1px solid #06b6d4;
-}
-QListWidget {
+}}
+QComboBox {{
+    padding-right: 28px;
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 24px;
+    border-left: 1px solid rgba(120, 184, 224, 130);
+    border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px;
+    background-color: rgba(6, 182, 212, 22);
+}}
+QComboBox::down-arrow {{
+    image: url("{_CHEVRON_SVG}");
+    width: 12px;
+    height: 12px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: #eef8fd;
+    border: 1px solid #7fc3e2;
+    border-radius: 6px;
+    selection-background-color: #bce8f7;
+    selection-color: #0e2438;
+}}
+QListWidget {{
     background-color: #eaf7fb;
     border: 1px solid #9fd0e6;
     border-radius: 8px;
     padding: 4px;
-}
-QPlainTextEdit#LogText {
-    background-color: rgba(237, 247, 255, 225);
-    border: 1px solid rgba(136, 190, 232, 160);
+}}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 4px 0 4px 0;
+}}
+QScrollBar::handle:vertical {{
+    background: rgba(6, 182, 212, 110);
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: rgba(6, 182, 212, 180);
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+QPlainTextEdit#LogText {{
+    background-color: rgba(237, 248, 255, 185);
+    border: 1px solid rgba(136, 190, 232, 175);
     border-radius: 8px;
-    font-family: "Consolas", "Cascadia Mono", monospace;
-    font-size: 11.5px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
     color: #142738;
-}
-QLabel#LogHeader {
-    background-color: rgba(196, 228, 248, 210);
+}}
+QLabel#LogHeader {{
+    background-color: rgba(196, 228, 248, 220);
     border: 1px solid rgba(110, 178, 224, 170);
     border-radius: 7px;
     padding: 5px;
     font-weight: 600;
     color: #0e4a66;
-}
-QLabel#PanelStatus {
-    background-color: rgba(235, 249, 255, 230);
+}}
+QLabel#PanelStatus {{
+    background-color: rgba(235, 249, 255, 215);
     border: 1px solid rgba(120, 188, 228, 170);
     border-radius: 7px;
     padding: 6px 8px;
-    font-size: 11.5px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
     color: #0e4a66;
-}
-QPushButton#ActionPrimary {
+}}
+QPushButton#ActionPrimary {{
     background-color: #06b6d4;
     border: 1px solid #0891b2;
     border-radius: 7px;
     padding: 7px 12px;
     font-weight: 600;
     color: #ffffff;
-}
-QPushButton#ActionPrimary:hover {
+}}
+QPushButton#ActionPrimary:hover {{
     background-color: #0891b2;
-}
-QPushButton#ActionPrimary:disabled {
+}}
+QPushButton#ActionPrimary:disabled {{
     background-color: #9ed8e6;
     border-color: #8cc4d2;
-}
-QPushButton#ActionSecondary {
-    background-color: #e6f5fa;
+}}
+QPushButton#ActionSecondary {{
+    background-color: rgba(230, 245, 250, 230);
     border: 1px solid #96cbe0;
     border-radius: 7px;
     padding: 6px 10px;
     color: #163246;
-}
-QPushButton#ActionSecondary:hover {
+}}
+QPushButton#ActionSecondary:hover {{
     background-color: #d5eef7;
-}
-QPushButton#ActionDanger {
-    background-color: #fee2e2;
+}}
+QPushButton#ActionDanger {{
+    background-color: rgba(254, 226, 226, 235);
     border: 1px solid #fca5a5;
     border-radius: 7px;
     padding: 7px 12px;
     font-weight: 600;
     color: #881337;
-}
-QPushButton#ActionDanger:hover {
+}}
+QPushButton#ActionDanger:hover {{
     background-color: #fecaca;
-}
-QPushButton#WindowCtrlBtn {
-    background: transparent;
-    border: none;
-    border-radius: 6px;
+}}
+QPushButton#WindowCtrlBtn {{
+    background-color: rgba(255, 255, 255, 130);
+    border: 1px solid rgba(120, 184, 224, 150);
+    border-radius: 7px;
     color: #1e3a52;
-    font-weight: 700;
+    font-family: "Segoe UI", sans-serif;
+    font-weight: 600;
     font-size: 14px;
-}
-QPushButton#WindowCtrlBtn:hover {
-    background-color: rgba(6, 182, 212, 45);
-}
+    padding-bottom: 2px;
+}}
+QPushButton#WindowCtrlBtn:hover {{
+    background-color: rgba(6, 182, 212, 55);
+    border-color: #06b6d4;
+}}
 """
 
 
@@ -624,7 +677,8 @@ class MainWindow(QMainWindow):
         body.addWidget(self._build_nav_panel())
         self.center_panel = self._build_center_panel()
         body.addWidget(self.center_panel, 1)
-        body.addWidget(self._build_log_panel())
+        self.log_panel = self._build_log_panel()
+        body.addWidget(self.log_panel)
         outer.addLayout(body, 1)
 
         self.mascot_label: QLabel | None = None
@@ -632,13 +686,14 @@ class MainWindow(QMainWindow):
         if mascot_path is not None:
             pix = QPixmap(str(mascot_path))
             if not pix.isNull():
-                lbl = QLabel(self.center_panel)
+                lbl = QLabel(self.log_panel)
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 scaled = pix.scaledToHeight(
-                    240, Qt.TransformationMode.SmoothTransformation
+                    260, Qt.TransformationMode.SmoothTransformation
                 )
                 lbl.setPixmap(scaled)
                 lbl.resize(scaled.size())
+                lbl.lower()
                 lbl.show()
                 self.mascot_label = lbl
                 self._position_mascot()
@@ -646,9 +701,14 @@ class MainWindow(QMainWindow):
     def _position_mascot(self) -> None:
         if self.mascot_label is None:
             return
-        x = max(8, self.center_panel.width() - self.mascot_label.width() - 8)
-        y = max(8, self.center_panel.height() - self.mascot_label.height() - 4)
+        x = max(8, self.log_panel.width() - self.mascot_label.width() - 6)
+        y = max(8, self.log_panel.height() - self.mascot_label.height() - 110)
         self.mascot_label.move(x, y)
+        self.mascot_label.lower()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._position_mascot()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
@@ -665,15 +725,15 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addStretch(1)
 
-        min_btn = QPushButton("—", bar)
+        min_btn = QPushButton("–", bar)
         min_btn.setObjectName("WindowCtrlBtn")
-        min_btn.setFixedSize(28, 26)
+        min_btn.setFixedSize(28, 28)
         min_btn.clicked.connect(self.showMinimized)
         layout.addWidget(min_btn)
 
         close_btn = QPushButton("×", bar)
         close_btn.setObjectName("WindowCtrlBtn")
-        close_btn.setFixedSize(28, 26)
+        close_btn.setFixedSize(28, 28)
         close_btn.clicked.connect(self.close)
         layout.addWidget(close_btn)
         return bar
