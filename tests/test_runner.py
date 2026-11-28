@@ -1404,3 +1404,64 @@ def test_maze_mode_normal_overlay_and_transient_click_error(
         assert runner.step_once() == "Nav -> Maze Mode NORMAL"
     finally:
         logger.close()
+
+
+def test_progression_mode_auto_starts_from_lobby_area_and_advances_on_win_only(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from muvluv_assist.config import StartAreaConfig
+
+    lobby_27 = _make_lobby_frame(27)
+    lobby_28 = _make_lobby_frame(28)
+
+    font_lg = ImageFont.load_default(size=44)
+    font_hdr = ImageFont.load_default(size=36)
+    search_res = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    sr_draw = ImageDraw.Draw(search_res)
+    sr_draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    sr_draw.text((760, 36), "SEARCH RESULTS", fill=(30, 40, 60), font=font_hdr)
+    sr_draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    sr_draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    sr_draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+
+    defeat_frame = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    df_draw = ImageDraw.Draw(defeat_frame)
+    df_draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    df_draw.text((860, 36), "DEFEAT", fill=(30, 40, 60), font=font_hdr)
+    df_draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    df_draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    df_draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+
+    # Progression with target_area=0 adopts 27 on Run #1 -> completes run -> advances target to 28
+    # -> clicks '>' on Lobby(27) -> reaches 28 -> clicks Prepare -> Defeat keeps target at 28.
+    win_ctrl = FakeWindowController(
+        [lobby_27, search_res, lobby_27, lobby_28, defeat_frame, lobby_28]
+    )
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        start_area=StartAreaConfig(mode="progression", target_area=0),
+    )
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Lobby -> Prepare"
+        assert runner._progression_target_area == 27
+        assert runner.step_once() == "Search Results -> Next"
+        assert runner.step_once() == "Start Area 027 -> 028 (>)"
+        assert runner._progression_target_area == 28
+        assert runner.step_once() == "Lobby -> Prepare"
+        assert runner.step_once() == "Defeat -> retry"
+        assert runner.step_once() == "Lobby -> Prepare"
+        assert runner._progression_target_area == 28
+    finally:
+        logger.close()

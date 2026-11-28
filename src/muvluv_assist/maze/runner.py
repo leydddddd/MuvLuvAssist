@@ -158,6 +158,11 @@ class MazeRunner:
         self._empty_route_polls: int = 0
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
+        self._progression_target_area: int | None = (
+            cfg.start_area.target_area
+            if cfg.start_area.mode == "progression" and cfg.start_area.target_area > 0
+            else None
+        )
 
     def _area_str(self) -> str:
         return f"{self.current_area:03d}" if self.current_area is not None else "???"
@@ -276,6 +281,14 @@ class MazeRunner:
             f"[Run #{self.run_num}] Run complete (total completed={self.completed_runs})"
         )
         if (
+            self.cfg.start_area.mode == "progression"
+            and self._progression_target_area is not None
+        ):
+            self._progression_target_area += 1
+            self.logger.status(
+                f"[Run #{self.run_num}] Progression -> next target Area {self._progression_target_area:03d}"
+            )
+        if (
             self.cfg.runner.max_runs > 0
             and self.completed_runs >= self.cfg.runner.max_runs
         ):
@@ -348,12 +361,17 @@ class MazeRunner:
         if self._finalize_pending_run(ScreenState.LOBBY.value):
             return "STOP"
 
-        if self.cfg.start_area.mode == "fixed":
-            target_area = self.cfg.start_area.target_area
+        if self.cfg.start_area.mode in ("fixed", "progression"):
             if obs.area is None:
                 if self._check_stall(now, rgb_img, "lobby_area_unreadable"):
                     return "STOP"
                 return "WAIT"
+            if self.cfg.start_area.mode == "progression":
+                if self._progression_target_area is None:
+                    self._progression_target_area = obs.area
+                target_area = self._progression_target_area
+            else:
+                target_area = self.cfg.start_area.target_area
             if obs.area != target_area:
                 if self._area_adjust_steps >= self._max_area_adjust_steps:
                     self.logger.status(
@@ -748,7 +766,7 @@ class MazeRunner:
 
         if not (
             obs.state == ScreenState.LOBBY
-            and self.cfg.start_area.mode == "fixed"
+            and self.cfg.start_area.mode in ("fixed", "progression")
             and obs.area is None
         ):
             self.unknown_since = None

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizeGrip,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -182,7 +183,7 @@ QWidget#RootWidget {{
     background: transparent;
     color: #162433;
     font-family: "Bahnschrift", "Segoe UI", sans-serif;
-    font-size: 13px;
+    font-size: 12px;
 }}
 QFrame#GlassContainer {{
     background-color: rgba(216, 236, 252, 242);
@@ -203,10 +204,10 @@ QPushButton#NavButton {{
     background-color: rgba(208, 227, 244, 180);
     border: 1px solid rgba(145, 192, 228, 150);
     border-radius: 8px;
-    padding: 10px 14px;
+    padding: 8px 12px;
     text-align: left;
     color: #3b5066;
-    font-size: 13.5px;
+    font-size: 12.5px;
     font-weight: 500;
 }}
 QPushButton#NavButton:hover {{
@@ -338,7 +339,7 @@ QPlainTextEdit#LogText {{
     border: 1px solid rgba(136, 190, 232, 175);
     border-radius: 8px;
     font-family: "Cascadia Mono", "Consolas", monospace;
-    font-size: 11px;
+    font-size: 10.5px;
     color: #142738;
 }}
 QLabel#LogHeader {{
@@ -523,6 +524,16 @@ class PriorityListEditor(QWidget):
         self.list_widget.setCurrentRow(target)
 
 
+class _NoWheelComboBox(QComboBox):
+    """QComboBox that passes wheel scrolling to the parent scroll area when closed."""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self.view().isVisible():
+            super().wheelEvent(event)
+            return
+        event.ignore()
+
+
 class TuneUpQueueRow(QWidget):
     """Dynamic 2-column (`Mining`) or 3-column (`Tab`, `Sub-Tab`, `Item`) priority row."""
 
@@ -543,16 +554,16 @@ class TuneUpQueueRow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        self.tab_combo = QComboBox(self)
+        self.tab_combo = _NoWheelComboBox(self)
         self.tab_combo.addItems(list(_TUNEUP_TABS))
         if tab in _TUNEUP_TABS:
             self.tab_combo.setCurrentText(tab)
-        self.tab_combo.setMinimumWidth(105)
+        self.tab_combo.setMinimumWidth(95)
 
-        self.subtab_combo = QComboBox(self)
-        self.subtab_combo.setMinimumWidth(120)
+        self.subtab_combo = _NoWheelComboBox(self)
+        self.subtab_combo.setMinimumWidth(110)
 
-        self.item_combo = QComboBox(self)
+        self.item_combo = _NoWheelComboBox(self)
         self.item_combo.setEditable(True)
         self.item_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -761,10 +772,11 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v1.2.2")
+        self.setWindowTitle("Muv-LuvAssist v1.3.0")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(1060, 640)
+        self.setMinimumSize(980, 560)
+        self.resize(1180, 680)
         self.setStyleSheet(_APP_QSS)
 
         self._build_ui()
@@ -815,7 +827,17 @@ class MainWindow(QMainWindow):
                 self.mascot_label = lbl
                 self._position_mascot()
 
+        self.size_grip = QSizeGrip(self.glass_container)
+        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setStyleSheet("background: transparent;")
+
     def _position_mascot(self) -> None:
+        if hasattr(self, "size_grip"):
+            self.size_grip.move(
+                self.glass_container.width() - self.size_grip.width() - 4,
+                self.glass_container.height() - self.size_grip.height() - 4,
+            )
+            self.size_grip.raise_()
         if self.mascot_label is None:
             return
         box = self.log_output.geometry()
@@ -842,7 +864,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v1.2.2  |  28 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v1.3.0  |  28 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1023,6 +1045,7 @@ class MainWindow(QMainWindow):
     def _build_maze_dive_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         content = QWidget(scroll)
@@ -1035,18 +1058,21 @@ class MainWindow(QMainWindow):
         area_layout = QVBoxLayout(area_box)
         area_layout.addWidget(QLabel("Start Area", area_box))
         self.start_area_input = QLineEdit(area_box)
-        self.start_area_input.setPlaceholderText("Input Number Here...")
+        self.start_area_input.setPlaceholderText("Auto (or enter area number...)")
         self.start_area_input.setValidator(QIntValidator(1, 999, self.start_area_input))
         area_layout.addWidget(self.start_area_input)
 
         area_layout.addWidget(QLabel("Mode", area_box))
         self.area_mode_current = QRadioButton("Current", area_box)
         self.area_mode_fixed = QRadioButton("Fixed", area_box)
+        self.area_mode_progression = QRadioButton("Progression", area_box)
         self.area_mode_group = QButtonGroup(area_box)
         self.area_mode_group.addButton(self.area_mode_current)
         self.area_mode_group.addButton(self.area_mode_fixed)
+        self.area_mode_group.addButton(self.area_mode_progression)
         area_layout.addWidget(self.area_mode_current)
         area_layout.addWidget(self.area_mode_fixed)
+        area_layout.addWidget(self.area_mode_progression)
         layout.addWidget(area_box)
 
         # Combat Card
@@ -1084,7 +1110,7 @@ class MainWindow(QMainWindow):
         tune_box = QGroupBox("Tune Up", content)
         tune_layout = QVBoxLayout(tune_box)
         tune_layout.addWidget(QLabel("Spend Mode", tune_box))
-        self.spend_mode_combo = QComboBox(tune_box)
+        self.spend_mode_combo = _NoWheelComboBox(tune_box)
         self.spend_mode_combo.addItems(["Single", "Multiple", "Maximal"])
         tune_layout.addWidget(self.spend_mode_combo)
 
@@ -1202,9 +1228,13 @@ class MainWindow(QMainWindow):
             row.deleteLater()
 
     def load_from_config(self, cfg: AppConfig) -> None:
-        self.start_area_input.setText(str(cfg.start_area.target_area))
+        self.start_area_input.setText(
+            str(cfg.start_area.target_area) if cfg.start_area.target_area > 0 else ""
+        )
         if cfg.start_area.mode == "fixed":
             self.area_mode_fixed.setChecked(True)
+        elif cfg.start_area.mode == "progression":
+            self.area_mode_progression.setChecked(True)
         else:
             self.area_mode_current.setChecked(True)
 
@@ -1247,8 +1277,15 @@ class MainWindow(QMainWindow):
     def to_config(self) -> AppConfig:
         cfg = deepcopy(self.cfg)
         raw_area = self.start_area_input.text().strip()
-        target_area = int(raw_area) if raw_area.isdigit() and int(raw_area) >= 1 else 1
-        area_mode = "fixed" if self.area_mode_fixed.isChecked() else "current"
+        if self.area_mode_progression.isChecked():
+            area_mode = "progression"
+            target_area = int(raw_area) if raw_area.isdigit() and int(raw_area) >= 1 else 0
+        elif self.area_mode_fixed.isChecked():
+            area_mode = "fixed"
+            target_area = int(raw_area) if raw_area.isdigit() and int(raw_area) >= 1 else 1
+        else:
+            area_mode = "current"
+            target_area = int(raw_area) if raw_area.isdigit() and int(raw_area) >= 1 else 1
 
         on_defeat = "stop" if self.defeat_stop_radio.isChecked() else "retry"
         selected_relics = self.relic_editor.checked_labels() or list(cfg.relic_priority)

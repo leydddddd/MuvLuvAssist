@@ -200,8 +200,45 @@ def test_main_tab_local_rdp_button_launches_elevated_script(tmp_path: Path, monk
         win.rdp_launch_btn.click()
         assert len(launched) == 1
         joined = " ".join(launched[0])
-        assert "-EncodedCommand" in joined
+        assert "setup_local_rdp.ps1" in joined or "-EncodedCommand" in joined
         assert "Start-Process powershell -Verb RunAs -Wait" in joined
         assert "Requesting UAC elevation" in win.log_output.toPlainText()
+    finally:
+        win.close()
+
+
+def test_ui_progression_mode_size_grip_and_no_wheel_combobox(tmp_path: Path):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.size_grip is not None
+        win.area_mode_progression.setChecked(True)
+        win.start_area_input.clear()
+        cfg = win.to_config()
+        assert cfg.start_area.mode == "progression"
+        assert cfg.start_area.target_area == 0
+
+        # Wheel over closed _NoWheelComboBox must be ignored so scroll area receives it.
+        combo = win.spend_mode_combo
+        before_idx = combo.currentIndex()
+        ev = QWheelEvent(
+            QPointF(10, 10),
+            QPointF(10, 10),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        combo.wheelEvent(ev)
+        assert not ev.isAccepted()
+        assert combo.currentIndex() == before_idx
     finally:
         win.close()

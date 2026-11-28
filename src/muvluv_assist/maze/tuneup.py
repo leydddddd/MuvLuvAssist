@@ -764,7 +764,7 @@ class TuneUpSpender:
 
         if ore > 0:
             self.logger.status(
-                f"[Tune-up | Ore: {ore}] Remaining Ore={ore} after Type Gear sweep"
+                f"[Tune-up | Ore: {ore}] Nothing left to spend (all items maxed or Daily claimed) -> skipping remaining Ore={ore}"
             )
         return ore
 

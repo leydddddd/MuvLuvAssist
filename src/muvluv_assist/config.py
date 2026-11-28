@@ -11,7 +11,7 @@ import yaml
 T = TypeVar("T")
 
 VALID_SPEND_MODES = ("single", "multiple", "maximal")
-VALID_START_AREA_MODES = ("current", "fixed")
+VALID_START_AREA_MODES = ("current", "fixed", "progression")
 VALID_DEFEAT_MODES = ("retry", "stop")
 
 
@@ -315,8 +315,10 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError(
             f"Invalid start_area.mode {cfg.start_area.mode!r}; expected one of {VALID_START_AREA_MODES}"
         )
-    if cfg.start_area.target_area < 1:
-        raise ValueError("start_area.target_area must be >= 1")
+    if cfg.start_area.mode == "fixed" and cfg.start_area.target_area < 1:
+        raise ValueError("start_area.target_area must be >= 1 in fixed mode")
+    if cfg.start_area.target_area < 0:
+        raise ValueError("start_area.target_area must be >= 0")
 
     if cfg.combat.on_defeat not in VALID_DEFEAT_MODES:
         raise ValueError(
