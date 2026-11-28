@@ -76,6 +76,9 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
     try:
         assert win.nav_buttons["Maze Dive"].isChecked()
         assert len(win.tuneup_rows) == 6
+        assert bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
+        if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
+            assert win.mascot_label is not None
 
         for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Maze Dive"):
             win.nav_buttons[tab_name].click()

@@ -99,10 +99,12 @@ class FgFlashInputController:
         screen_xy = self._api.client_to_screen(hwnd, client_xy)
 
         prev_fg = self._api.get_foreground()
+        already_fg = prev_fg == hwnd
         prev_cursor: tuple[int, int] | None = None
         try:
             prev_cursor = self._api.get_cursor_pos()
-            self._api.attach_set_foreground(hwnd)
+            if not already_fg:
+                self._api.attach_set_foreground(hwnd)
             self._api.set_cursor_pos(screen_xy)
             if self.pre_click_settle_ms > 0:
                 time.sleep(self.pre_click_settle_ms / 1000.0)
@@ -113,7 +115,7 @@ class FgFlashInputController:
             return True
         finally:
             try:
-                if prev_fg:
+                if prev_fg and not already_fg:
                     self._api.restore_foreground(prev_fg)
             finally:
                 if prev_cursor is not None:

@@ -16,7 +16,9 @@ def test_load_default_config():
     assert cfg.window.canonical_size == (1920, 1013)
     assert cfg.window.screenshot_interval_sec == pytest.approx(0.7)
     assert cfg.window.click_cooldown_sec == pytest.approx(0.6)
-    assert cfg.window.mouse_down_ms == 35
+    assert cfg.window.mouse_down_ms == 18
+    assert cfg.window.pre_click_settle_ms == 15
+    assert cfg.window.post_click_settle_ms == 15
     assert cfg.window.dry_run is False
     assert cfg.start_area.mode in ("current", "fixed")
     assert cfg.combat.auto_skip is True

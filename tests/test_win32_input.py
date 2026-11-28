@@ -156,6 +156,47 @@ def test_fg_flash_settle_delays_and_restore_order(monkeypatch):
     ]
 
 
+def test_fg_flash_skips_foreground_switch_when_already_foreground(monkeypatch):
+    events = []
+
+    class AlreadyFgApi:
+        def get_foreground(self):
+            return 101
+
+        def get_cursor_pos(self):
+            return (50, 60)
+
+        def client_to_screen(self, hwnd, xy):
+            return xy
+
+        def attach_set_foreground(self, hwnd):
+            events.append(("attach_fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            events.append(("restore_fg", hwnd))
+
+        def set_cursor_pos(self, xy):
+            events.append(("cursor", xy))
+
+        def send_left_click(self, down_ms):
+            events.append(("click", down_ms))
+
+    monkeypatch.setattr("time.sleep", lambda _sec: None)
+    ctrl = FgFlashInputController(
+        cooldown_sec=0.0,
+        mouse_down_ms=18,
+        pre_click_settle_ms=15,
+        post_click_settle_ms=15,
+        api=AlreadyFgApi(),
+    )
+    assert ctrl.click_client(101, (960, 506), (1920, 1013)) is True
+    assert events == [
+        ("cursor", (960, 506)),
+        ("click", 18),
+        ("cursor", (50, 60)),
+    ]
+
+
 def test_fg_flash_zero_settle_skips_sleep_and_negative_settle_raises(monkeypatch):
     events = []
 

@@ -10,8 +10,8 @@ from pathlib import Path
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIntValidator
+from PySide6.QtCore import QPoint, Qt, QThread, Signal
+from PySide6.QtGui import QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -82,8 +82,11 @@ _TUNEUP_ITEMS_BY_TAB: dict[str, tuple[str, ...]] = {
     ),
     "Type Gear": (
         "Phys. Type Sensor",
+        "Phys. Type Actuator",
         "EN Type Sensor",
+        "EN Type Actuator",
         "Agile Type Sensor",
+        "Agile Type Actuator",
     ),
     "Mining": (
         "Mining Rate (Training Report)",
@@ -103,132 +106,220 @@ _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
     "Disk": "Disk",
     "Unit": "Unit",
     "Phys. Type Sensor": "Physical",
+    "Phys. Type Actuator": "Physical",
     "EN Type Sensor": "EN",
+    "EN Type Actuator": "EN",
     "Agile Type Sensor": "Agile",
+    "Agile Type Actuator": "Agile",
     "Artifact - ATK": "Physical",
     "Artifact - DEF": "Physical",
     "Artifact - HP": "Physical",
 }
 
 _APP_QSS = """
-QMainWindow, QWidget#RootWidget {
-    background-color: #d9e7f4;
-    color: #182330;
+QWidget#RootWidget {
+    background: transparent;
+    color: #162433;
     font-family: "Segoe UI", sans-serif;
     font-size: 13px;
 }
+QFrame#GlassContainer {
+    background-color: rgba(216, 236, 252, 242);
+    border: 1px solid rgba(110, 172, 224, 210);
+    border-radius: 14px;
+}
 QFrame#HeaderBar {
-    background-color: #e4effa;
-    border: 1px solid #b5c8dc;
-    border-radius: 6px;
+    background-color: rgba(232, 245, 255, 230);
+    border: 1px solid rgba(140, 194, 235, 165);
+    border-radius: 10px;
 }
 QFrame#NavPanel, QFrame#CenterPanel, QFrame#LogPanel {
-    background-color: #dce9f6;
-    border: 1px solid #b5c8dc;
-    border-radius: 6px;
+    background-color: rgba(228, 243, 254, 222);
+    border: 1px solid rgba(136, 190, 232, 165);
+    border-radius: 10px;
 }
 QPushButton#NavButton {
-    background-color: #d3d7dc;
-    border: 1px solid #b7bec7;
-    border-radius: 6px;
+    background-color: rgba(208, 227, 244, 180);
+    border: 1px solid rgba(145, 192, 228, 150);
+    border-radius: 8px;
     padding: 10px 14px;
-    text-align: right;
-    color: #1c2632;
-    font-size: 14px;
+    text-align: left;
+    color: #3b5066;
+    font-size: 13.5px;
+    font-weight: 500;
 }
 QPushButton#NavButton:hover {
-    background-color: #c9d1db;
+    background-color: rgba(192, 221, 244, 210);
+    color: #132538;
 }
 QPushButton#NavButton:checked {
-    background-color: #cfd8e3;
-    border-left: 5px solid #63e6cb;
+    background-color: rgba(196, 233, 248, 235);
+    border: 1px solid rgba(6, 182, 212, 175);
+    border-left: 5px solid #06b6d4;
+    color: #0e2438;
     font-weight: 600;
 }
 QGroupBox {
-    background-color: #dfebf7;
-    border: 1px solid #b8cbe0;
-    border-radius: 6px;
+    background-color: rgba(238, 248, 255, 215);
+    border: 1px solid rgba(132, 188, 232, 160);
+    border-radius: 10px;
     margin-top: 12px;
     padding: 12px 12px 10px 12px;
     font-weight: 600;
+    color: #152b40;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 10px;
+    left: 12px;
     padding: 0 6px;
-    color: #1d2a38;
+    color: #0e7490;
+}
+QCheckBox, QRadioButton {
+    spacing: 8px;
+    color: #182b3d;
+}
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid #67b6d6;
+    background-color: #eef9fc;
+}
+QCheckBox::indicator {
+    border-radius: 4px;
+}
+QRadioButton::indicator {
+    border-radius: 8px;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    background-color: #06b6d4;
+    border: 1px solid #0891b2;
 }
 QLineEdit, QComboBox {
-    background-color: #e2f3ea;
-    border: 1px solid #b7d2c6;
-    border-radius: 6px;
+    background-color: #eaf7fb;
+    border: 1px solid #9fd0e6;
+    border-radius: 7px;
     padding: 5px 10px;
-    color: #1b2834;
+    color: #15283a;
+}
+QLineEdit:focus, QComboBox:focus {
+    border: 1px solid #06b6d4;
 }
 QListWidget {
-    background-color: #e2f3ea;
-    border: 1px solid #b7d2c6;
-    border-radius: 6px;
+    background-color: #eaf7fb;
+    border: 1px solid #9fd0e6;
+    border-radius: 8px;
     padding: 4px;
 }
 QPlainTextEdit#LogText {
-    background-color: #d5e5f4;
-    border: 1px solid #b5c8dc;
-    border-radius: 4px;
+    background-color: rgba(237, 247, 255, 225);
+    border: 1px solid rgba(136, 190, 232, 160);
+    border-radius: 8px;
     font-family: "Consolas", "Cascadia Mono", monospace;
     font-size: 11.5px;
-    color: #162230;
+    color: #142738;
 }
 QLabel#LogHeader {
-    background-color: #d3d7dc;
-    border: 1px solid #b7bec7;
-    border-radius: 4px;
+    background-color: rgba(196, 228, 248, 210);
+    border: 1px solid rgba(110, 178, 224, 170);
+    border-radius: 7px;
     padding: 5px;
     font-weight: 600;
-    font-style: italic;
+    color: #0e4a66;
 }
 QLabel#PanelStatus {
-    background-color: #e6f1fa;
-    border: 1px solid #b8cbe0;
-    border-radius: 4px;
-    padding: 5px 8px;
+    background-color: rgba(235, 249, 255, 230);
+    border: 1px solid rgba(120, 188, 228, 170);
+    border-radius: 7px;
+    padding: 6px 8px;
     font-size: 11.5px;
-    color: #1b3650;
+    color: #0e4a66;
 }
 QPushButton#ActionPrimary {
-    background-color: #5be3c8;
-    border: 1px solid #3ec4aa;
-    border-radius: 6px;
+    background-color: #06b6d4;
+    border: 1px solid #0891b2;
+    border-radius: 7px;
     padding: 7px 12px;
     font-weight: 600;
-    color: #0e2824;
+    color: #ffffff;
 }
 QPushButton#ActionPrimary:hover {
-    background-color: #4bd6ba;
+    background-color: #0891b2;
+}
+QPushButton#ActionPrimary:disabled {
+    background-color: #9ed8e6;
+    border-color: #8cc4d2;
 }
 QPushButton#ActionSecondary {
-    background-color: #e2f3ea;
-    border: 1px solid #a9c7ba;
-    border-radius: 6px;
+    background-color: #e6f5fa;
+    border: 1px solid #96cbe0;
+    border-radius: 7px;
     padding: 6px 10px;
-    color: #1c2c38;
+    color: #163246;
 }
 QPushButton#ActionSecondary:hover {
-    background-color: #d3ebde;
+    background-color: #d5eef7;
 }
 QPushButton#ActionDanger {
-    background-color: #f3d6db;
-    border: 1px solid #d6a4ad;
-    border-radius: 6px;
+    background-color: #fee2e2;
+    border: 1px solid #fca5a5;
+    border-radius: 7px;
     padding: 7px 12px;
     font-weight: 600;
-    color: #551b26;
+    color: #881337;
 }
 QPushButton#ActionDanger:hover {
-    background-color: #ebc2c9;
+    background-color: #fecaca;
+}
+QPushButton#WindowCtrlBtn {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #1e3a52;
+    font-weight: 700;
+    font-size: 14px;
+}
+QPushButton#WindowCtrlBtn:hover {
+    background-color: rgba(6, 182, 212, 45);
 }
 """
+
+
+def _find_mascot_path() -> Path | None:
+    for base in (Path.cwd(), *Path(__file__).resolve().parents):
+        candidate = base / "mascot.png"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+class _DraggableHeaderBar(QFrame):
+    """Custom frameless title bar supporting click-and-drag window movement."""
+
+    def __init__(self, window: QMainWindow) -> None:
+        super().__init__(window)
+        self._window = window
+        self._drag_offset: QPoint | None = None
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = (
+                event.globalPosition().toPoint() - self._window.frameGeometry().topLeft()
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._window.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
 
 
 def _infer_sub_tab(tab: str, item: str, explicit_sub_tab: str | None = None) -> str | None:
@@ -450,6 +541,8 @@ class MazeWorker(QThread):
                     cooldown_sec=self.cfg.window.click_cooldown_sec,
                     mouse_down_ms=self.cfg.window.mouse_down_ms,
                     canonical_size=self.cfg.window.canonical_size,
+                    pre_click_settle_ms=self.cfg.window.pre_click_settle_ms,
+                    post_click_settle_ms=self.cfg.window.post_click_settle_ms,
                 )
                 mode_label = "LIVE"
 
@@ -500,7 +593,9 @@ class MainWindow(QMainWindow):
             self.cfg = AppConfig()
 
         self.setWindowTitle("Muv-LuvAssist v1.0")
-        self.resize(1040, 620)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.resize(1060, 640)
         self.setStyleSheet(_APP_QSS)
 
         self._build_ui()
@@ -511,34 +606,74 @@ class MainWindow(QMainWindow):
         root.setObjectName("RootWidget")
         self.setCentralWidget(root)
 
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(8)
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(6, 6, 6, 6)
+
+        self.glass_container = QFrame(root)
+        self.glass_container.setObjectName("GlassContainer")
+        root_layout.addWidget(self.glass_container)
+
+        outer = QVBoxLayout(self.glass_container)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
 
         outer.addWidget(self._build_header_bar())
 
         body = QHBoxLayout()
-        body.setSpacing(8)
+        body.setSpacing(10)
         body.addWidget(self._build_nav_panel())
-        body.addWidget(self._build_center_panel(), 1)
+        self.center_panel = self._build_center_panel()
+        body.addWidget(self.center_panel, 1)
         body.addWidget(self._build_log_panel())
         outer.addLayout(body, 1)
 
+        self.mascot_label: QLabel | None = None
+        mascot_path = _find_mascot_path()
+        if mascot_path is not None:
+            pix = QPixmap(str(mascot_path))
+            if not pix.isNull():
+                lbl = QLabel(self.center_panel)
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                scaled = pix.scaledToHeight(
+                    240, Qt.TransformationMode.SmoothTransformation
+                )
+                lbl.setPixmap(scaled)
+                lbl.resize(scaled.size())
+                lbl.show()
+                self.mascot_label = lbl
+                self._position_mascot()
+
+    def _position_mascot(self) -> None:
+        if self.mascot_label is None:
+            return
+        x = max(8, self.center_panel.width() - self.mascot_label.width() - 8)
+        y = max(8, self.center_panel.height() - self.mascot_label.height() - 4)
+        self.mascot_label.move(x, y)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._position_mascot()
+
     def _build_header_bar(self) -> QFrame:
-        bar = QFrame(self)
+        bar = _DraggableHeaderBar(self)
         bar.setObjectName("HeaderBar")
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("Muv-LuvAssist ❤️   v1.0   27 November 2026", bar)
-        title.setStyleSheet("font-style: italic; font-weight: 600; font-size: 14px;")
+        title = QLabel("▼   Muv-LuvAssist  |  v1.0  |  28 November 2026", bar)
+        title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
 
-        close_btn = QPushButton("X", bar)
-        close_btn.setFlat(True)
-        close_btn.setFixedWidth(28)
-        close_btn.setStyleSheet("font-weight: 700; font-size: 14px;")
+        min_btn = QPushButton("—", bar)
+        min_btn.setObjectName("WindowCtrlBtn")
+        min_btn.setFixedSize(28, 26)
+        min_btn.clicked.connect(self.showMinimized)
+        layout.addWidget(min_btn)
+
+        close_btn = QPushButton("×", bar)
+        close_btn.setObjectName("WindowCtrlBtn")
+        close_btn.setFixedSize(28, 26)
         close_btn.clicked.connect(self.close)
         layout.addWidget(close_btn)
         return bar

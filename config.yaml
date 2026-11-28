@@ -6,7 +6,9 @@ window:
   - 1013
   screenshot_interval_sec: 0.7
   click_cooldown_sec: 0.6
-  mouse_down_ms: 35
+  mouse_down_ms: 18
+  pre_click_settle_ms: 15
+  post_click_settle_ms: 15
   dry_run: false
 start_area:
   mode: fixed

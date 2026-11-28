@@ -188,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
                 cooldown_sec=cfg.window.click_cooldown_sec,
                 mouse_down_ms=cfg.window.mouse_down_ms,
                 canonical_size=cfg.window.canonical_size,
+                pre_click_settle_ms=cfg.window.pre_click_settle_ms,
+                post_click_settle_ms=cfg.window.post_click_settle_ms,
             )
             mode_label = "LIVE"
 

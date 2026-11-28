@@ -39,7 +39,9 @@ class WindowConfig:
     canonical_size: tuple[int, int] = (1920, 1013)
     screenshot_interval_sec: float = 0.7
     click_cooldown_sec: float = 0.6
-    mouse_down_ms: int = 35
+    mouse_down_ms: int = 18
+    pre_click_settle_ms: int = 15
+    post_click_settle_ms: int = 15
     dry_run: bool = False
 
 
@@ -305,6 +307,8 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError("window.click_cooldown_sec must be >= 0.5")
     if cfg.window.mouse_down_ms <= 0:
         raise ValueError("window.mouse_down_ms must be positive")
+    if cfg.window.pre_click_settle_ms < 0 or cfg.window.post_click_settle_ms < 0:
+        raise ValueError("window pre/post_click_settle_ms must be non-negative")
 
     if cfg.start_area.mode not in VALID_START_AREA_MODES:
         raise ValueError(
