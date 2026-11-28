@@ -693,6 +693,7 @@ def test_step_down_to_x1_and_per_rule_spend_mode(
             multiple_label="x10",
             maximal_label="Max",
             step_down_to_x1=False,
+            sweep_type_gear_fallback=False,
             priority_queue=[
                 TuneUpRule(tab="Mining", item="Item A", spend_mode="single"),
                 TuneUpRule(tab="Mining", item="Item B", spend_mode="multiple"),
@@ -751,6 +752,7 @@ def test_ore_zero_max_clicks_guard_disabled_and_capture_failure(
         rec_guard = RecordingInput()
         cfg_guard = TuneUpConfig(
             spend_mode="single",
+            sweep_type_gear_fallback=False,
             max_clicks_per_item=3,
             priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
         )
@@ -982,7 +984,7 @@ def test_click_cooldown_retry_and_done_failure_logging(
 
     # 2. Both attempts fail across normal finish and early exits -> logs failure, not false success
     for case_name, cfg, ore_val, expected_ret in (
-        ("normal_queue_empty", TuneUpConfig(priority_queue=[]), 50, 50),
+        ("normal_queue_empty", TuneUpConfig(priority_queue=[], sweep_type_gear_fallback=False), 50, 50),
         ("ore_zero", TuneUpConfig(), 0, 0),
         ("disabled", TuneUpConfig(enabled=False), 75, 75),
         ("ore_none", TuneUpConfig(), None, -1),
@@ -1165,5 +1167,88 @@ def test_type_gear_white_use_button_classified_as_action(tmp_path: Path):
         assert cards[0].title == "EN Type Sensor"
         assert cards[0].button_state == "action"
         assert cards[0].cost == 16
+    finally:
+        logger.close()
+
+
+def test_post_queue_type_gear_sweep_spends_remaining_ore_to_zero(
+    tmp_path: Path, monkeypatch
+):
+    dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    state = {"ore": 16, "tab": "Mining"}
+    btn_xy = (906, 326)
+    rec = RecordingInput()
+
+    def on_click(xy):
+        if xy == TUNEUP_TAB_PTS["Type Gear"]:
+            state["tab"] = "Type Gear"
+        elif xy == btn_xy and state["tab"] == "Type Gear":
+            state["ore"] = 0
+
+    rec.on_click = on_click
+    cfg = TuneUpConfig(
+        spend_mode="maximal",
+        priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
+    )
+
+    class _NoopOcr:
+        def read_text(self, crop, enhance=True):
+            return ""
+
+        def read_int(self, crop):
+            return None
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        spender = TuneUpSpender(
+            cfg,
+            _NoopOcr(),  # type: ignore[arg-type]
+            rec,
+            logger,
+            sleep_fn=lambda _sec: None,
+        )
+        monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: "Max")
+        monkeypatch.setattr(
+            spender,
+            "_navigate_tab",
+            lambda target, frame, assumed, hwnd, csize, cap: (
+                (rec.click_client(hwnd, TUNEUP_TAB_PTS[target], csize) or True)
+                and (frame, target, True)
+            ),
+        )
+        monkeypatch.setattr(
+            spender,
+            "_navigate_subtab",
+            lambda sub_tab, frame, assumed, hwnd, csize, cap: (frame, sub_tab),
+        )
+
+        def _inspect(_bgr):
+            if state["tab"] == "Mining":
+                return [
+                    TuneUpCard(
+                        title="Mining Rate (Funds)",
+                        level_text="Lv14/20",
+                        button_state="not_enough",
+                        button_xy=btn_xy,
+                        cost=None,
+                    )
+                ]
+            return [
+                TuneUpCard(
+                    title="Phys. Type Sensor",
+                    level_text="Lv21/30",
+                    button_state="action" if state["ore"] > 0 else "disabled",
+                    button_xy=btn_xy,
+                    cost=state["ore"] if state["ore"] > 0 else None,
+                )
+            ]
+
+        monkeypatch.setattr(spender, "inspect_cards", _inspect)
+        rem = spender.run_spend_session(16, CANONICAL_SIZE, lambda: dummy)
+        assert rem == 0
+        clicked = [xy for _, xy, _ in rec.clicks]
+        assert btn_xy in clicked
+        assert TUNEUP_DONE_PT in clicked
     finally:
         logger.close()

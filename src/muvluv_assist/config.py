@@ -129,6 +129,7 @@ class TuneUpConfig:
     multiple_label: str = "x10"
     maximal_label: str = "Max"
     step_down_to_x1: bool = True
+    sweep_type_gear_fallback: bool = True
     max_clicks_per_item: int = 25
     priority_queue: list[TuneUpRule] = field(default_factory=_default_tune_up_queue)
 

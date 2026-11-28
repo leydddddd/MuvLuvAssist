@@ -664,7 +664,103 @@ class TuneUpSpender:
                 if limit is not None and limit[0] <= 0:
                     daily_exhausted = True
 
+        if ore > 0 and self.cfg.sweep_type_gear_fallback:
+            ore = self._sweep_remaining_ore(
+                ore=ore,
+                frame=frame,
+                assumed_tab=assumed_tab,
+                assumed_subtab=assumed_subtab,
+                hwnd=hwnd,
+                client_size=client_size,
+                capture_fn=capture_fn,
+                session_lvmax=session_lvmax,
+            )
+            if ore < 0:
+                return -1
+
         return self._finish_with_done(ore, hwnd, client_size)
+
+    def _sweep_remaining_ore(
+        self,
+        *,
+        ore: int,
+        frame: np.ndarray,
+        assumed_tab: str | None,
+        assumed_subtab: str | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+        session_lvmax: set[tuple[str, str, str]],
+    ) -> int:
+        """Fallback sweep across Type Gear sub-tabs so zero Ore is left unspent."""
+        self.logger.status(
+            f"[Tune-up | Ore: {ore}] Priority queue finished with Ore={ore} -> sweeping Type Gear"
+        )
+        for sub_tab in ("Physical", "EN", "Agile"):
+            if ore <= 0:
+                break
+            prev_tab = assumed_tab
+            frame, assumed_tab, tab_ok = self._navigate_tab(
+                "Type Gear", frame, assumed_tab, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return -1
+            if not tab_ok:
+                break
+            if assumed_tab != prev_tab:
+                assumed_subtab = None
+
+            frame, assumed_subtab = self._navigate_subtab(
+                sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return -1
+
+            target_mult = self._mode_to_label(self.cfg.spend_mode)
+            mult_ok, frame = self._ensure_rule_multiplier(
+                target_mult, frame, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return -1
+            if not mult_ok and self.cfg.step_down_to_x1:
+                _, frame = self._ensure_rule_multiplier(
+                    "x1", frame, hwnd, client_size, capture_fn
+                )
+                if frame is None:
+                    return -1
+
+            cards = self.inspect_cards(frame)
+            for card in cards:
+                if ore <= 0:
+                    break
+                if card.button_state != "action" or "type " not in card.title.lower():
+                    continue
+                fallback_rule = TuneUpRule(tab="Type Gear", sub_tab=sub_tab, item=card.title)
+                rule_key = ("Type Gear", sub_tab.lower(), _normalize_text(card.title))
+                if rule_key in session_lvmax:
+                    continue
+                ore = self._spend_rule_loop(
+                    rule=fallback_rule,
+                    rule_key=rule_key,
+                    canonical_tab="Type Gear",
+                    target_mult=target_mult,
+                    initial_ore=ore,
+                    initial_frame=frame,
+                    hwnd=hwnd,
+                    client_size=client_size,
+                    capture_fn=capture_fn,
+                    session_lvmax=session_lvmax,
+                )
+                if ore < 0:
+                    return -1
+                if self._last_capture is not None:
+                    frame = self._last_capture
+
+        if ore > 0:
+            self.logger.status(
+                f"[Tune-up | Ore: {ore}] Remaining Ore={ore} after Type Gear sweep"
+            )
+        return ore
 
     def _spend_rule_loop(
         self,
