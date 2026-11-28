@@ -242,3 +242,34 @@ def test_ui_progression_mode_size_grip_and_no_wheel_combobox(tmp_path: Path):
         assert combo.currentIndex() == before_idx
     finally:
         win.close()
+
+
+def test_ui_simulation_tab_round_trip(tmp_path: Path):
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.nav_buttons["Simulation"].click()
+        tower_idx = win.sim_tower_combo.findData("daily_then_all")
+        win.sim_tower_combo.setCurrentIndex(tower_idx)
+        win.sim_auto_run_check.setChecked(False)
+        win.sim_stop_zero_attempts_check.setChecked(False)
+        win.sim_max_defeat_spin.setValue(5)
+        form_idx = win.sim_auto_form_combo.findData("balance")
+        win.sim_auto_form_combo.setCurrentIndex(form_idx)
+
+        cfg = win.to_config()
+        assert cfg.simulation.tower == "daily_then_all"
+        assert cfg.simulation.auto_run is False
+        assert cfg.simulation.stop_on_zero_attempts is False
+        assert cfg.simulation.max_defeat_retries == 5
+        assert cfg.simulation.auto_formation == "balance"
+
+        win.load_from_config(AppConfig())
+        assert win.sim_tower_combo.currentData() == "all_attributes"
+        assert win.sim_auto_run_check.isChecked() is True
+        assert win.sim_max_defeat_spin.value() == 3
+        assert win.sim_auto_form_combo.currentData() == "none"
+    finally:
+        win.close()

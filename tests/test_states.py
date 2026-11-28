@@ -169,6 +169,8 @@ def test_ocr_engine_custom_injection_and_enum_coverage():
         "TITLE_SCREEN",
         "PROMO_POPUP",
         "OUTSIDE_MAZE",
+        "SIM_HUB",
+        "SIM_STAGE",
         "LOBBY",
         "QUEST_PREP",
         "COMBAT",

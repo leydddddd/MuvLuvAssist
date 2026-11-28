@@ -1,0 +1,544 @@
+"""Battle Simulation finite state machine runner with hotkeys and stall recovery."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from muvluv_assist.config import AppConfig
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.runner import (
+    _NEXT_CTA_PT,
+    make_win32_hotkey_checker,
+    resolve_hotkey_vk,
+)
+from muvluv_assist.maze.states import ScreenObservation, ScreenState, classify_screen
+from muvluv_assist.vision.matcher import classify_button_color, has_skip_button
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import (
+    BOTTOM_NAV_QUEST_PT,
+    COMBAT_SKIP_BOX,
+    PROMO_CLOSE_X,
+    PROMO_OK_CENTER,
+    QUEST_SIMULATE_BATTLE_PT,
+    SIM_AGGRESSIVE_PT,
+    SIM_ALL_ATTRIBUTES_PT,
+    SIM_ATTEMPTS_BOX,
+    SIM_AUTO_FORM_ATTACK_PT,
+    SIM_AUTO_FORM_BALANCE_PT,
+    SIM_AUTO_FORM_CANCEL_PT,
+    SIM_AUTO_FORM_DEFENSE_PT,
+    SIM_AUTO_FORM_TITLE_BOX,
+    SIM_BACK_PT,
+    SIM_CUTE_PT,
+    SIM_FEATURE_UNLOCKED_CLOSE_PT,
+    SIM_FEATURE_UNLOCKED_TITLE_BOX,
+    SIM_PREP_AUTO_PT,
+    SIM_PREP_DEPLOY_PT,
+    SIM_READY_BTN_BOX,
+    SIM_READY_CTA_PT,
+    SIM_SHY_PT,
+    SIM_SMART_PT,
+    pil_to_bgr,
+)
+from muvluv_assist.win32.input import InputController
+from muvluv_assist.win32.window import GameWindowController
+
+_TOWER_POINTS: dict[str, tuple[int, int]] = {
+    "all_attributes": SIM_ALL_ATTRIBUTES_PT,
+    "aggressive": SIM_AGGRESSIVE_PT,
+    "smart": SIM_SMART_PT,
+    "shy": SIM_SHY_PT,
+    "cute": SIM_CUTE_PT,
+}
+
+_AUTO_FORMATION_POINTS: dict[str, tuple[int, int]] = {
+    "attack": SIM_AUTO_FORM_ATTACK_PT,
+    "defense": SIM_AUTO_FORM_DEFENSE_PT,
+    "balance": SIM_AUTO_FORM_BALANCE_PT,
+}
+
+_DAILY_TOWER_ORDER: tuple[str, ...] = (
+    "aggressive",
+    "smart",
+    "shy",
+    "cute",
+    "all_attributes",
+)
+
+
+class SimulationRunner:
+    """Drives the Battle Simulation FSM loop with pause/stop hotkeys and stall dumps."""
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        window_ctrl: GameWindowController,
+        input_ctrl: InputController,
+        ocr: OcrEngine,
+        logger: AssistLogger,
+        *,
+        hotkey_checker: Callable[[int], bool] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.cfg = cfg
+        self.window_ctrl = window_ctrl
+        self.input_ctrl = input_ctrl
+        self.ocr = ocr
+        self.logger = logger
+
+        self._hotkey_checker = (
+            hotkey_checker if hotkey_checker is not None else make_win32_hotkey_checker()
+        )
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
+        self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
+
+        if cfg.simulation.tower == "daily_then_all":
+            self._tower_queue: list[str] = list(_DAILY_TOWER_ORDER)
+        else:
+            self._tower_queue = [cfg.simulation.tower]
+        self._tower_idx: int = 0
+        self._pending_tower_switch: bool = False
+
+        self.run_num: int = 1
+        self.completed_runs: int = 0
+        self.current_stage: int | None = None
+        self.last_state: ScreenState | None = None
+        self.unknown_since: float | None = None
+        self.paused: bool = False
+        self.stopped: bool = False
+
+        self._prev_bgr: np.ndarray | None = None
+        self._prev_key_down: dict[int, bool] = {}
+        self._last_skip_click_at: float | None = None
+        self._defeat_count_on_stage: int = 0
+        self._auto_form_done_for_stage: bool = False
+        self._combat_wait_logged: bool = False
+        self._unknown_wait_logged: bool = False
+        self._last_action_key: tuple[ScreenState, str] | None = None
+        self._same_action_count: int = 0
+
+    @property
+    def active_tower(self) -> str:
+        return self._tower_queue[self._tower_idx]
+
+    def _stage_str(self) -> str:
+        return f"{self.current_stage}" if self.current_stage is not None else "?"
+
+    def _mode_str(self) -> str:
+        if self.stopped:
+            return f"STOPPED ({self.cfg.runner.stop_hotkey} Stop)"
+        if self.paused:
+            return f"PAUSED ({self.cfg.runner.pause_hotkey} Resume)"
+        return f"RUNNING ({self.cfg.runner.pause_hotkey} Pause)"
+
+    def _update_panel(self, state_label: str) -> None:
+        self.logger.update_panel(
+            run_num=self.run_num,
+            area=self._stage_str(),
+            progress=self.active_tower,
+            ore="-",
+            state=state_label,
+            paused=self.paused,
+        )
+
+    def _poll_hotkeys(self) -> str | None:
+        stop_down = bool(self._hotkey_checker(self._stop_vk))
+        if stop_down and not self._prev_key_down.get(self._stop_vk, False):
+            self._prev_key_down[self._stop_vk] = True
+            self.stopped = True
+            self._update_panel(self.last_state.value if self.last_state else "STOP")
+            self.logger.status(f"Stop hotkey ({self.cfg.runner.stop_hotkey}) pressed -> stopping")
+            return "STOP"
+        self._prev_key_down[self._stop_vk] = stop_down
+
+        pause_down = bool(self._hotkey_checker(self._pause_vk))
+        if pause_down and not self._prev_key_down.get(self._pause_vk, False):
+            self.paused = not self.paused
+            if not self.paused:
+                self.unknown_since = None
+            state_name = "PAUSED" if self.paused else (self.last_state.value if self.last_state else "RUNNING")
+            self._update_panel(state_name)
+            self.logger.status(
+                f"Pause hotkey ({self.cfg.runner.pause_hotkey}) -> "
+                f"{'PAUSED' if self.paused else 'RESUMED'}"
+            )
+        self._prev_key_down[self._pause_vk] = pause_down
+        return None
+
+    def _click(self, hwnd: int, pt: tuple[int, int], client_size: tuple[int, int]) -> bool:
+        try:
+            clicked = self.input_ctrl.click_client(hwnd, pt, client_size)
+        except OSError as exc:
+            self.logger.debug(f"Click at {pt} failed: {exc!r} -> retrying next poll")
+            return False
+        return bool(clicked)
+
+    def _check_stall(self, now: float, rgb_img: Image.Image | None, reason: str) -> bool:
+        if self.unknown_since is None:
+            self.unknown_since = now
+            return False
+        elapsed = now - self.unknown_since
+        if elapsed < self.cfg.runner.stall_timeout_sec:
+            return False
+        if rgb_img is not None:
+            stall_path = self.logger.save_stall_frame(rgb_img, f"sim_stall_{reason}")
+            self.logger.status(
+                f"[Sim #{self.run_num}] Stall timeout ({elapsed:.1f}s, {reason}) "
+                f"-> saved {stall_path.name} and stopping"
+            )
+        else:
+            self.logger.status(
+                f"[Sim #{self.run_num}] Stall timeout ({elapsed:.1f}s, {reason}) -> stopping"
+            )
+        self.stopped = True
+        return True
+
+    def _advance_tower_or_stop(self) -> bool:
+        """Advance to the next tower in `daily_then_all`, or return False when done."""
+        if self._tower_idx + 1 < len(self._tower_queue):
+            self._tower_idx += 1
+            self._defeat_count_on_stage = 0
+            self._auto_form_done_for_stage = False
+            self.current_stage = None
+            return True
+        return False
+
+    def _handle_title_screen(
+        self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]
+    ) -> str:
+        header_lower = obs.header_text.lower()
+        if "sign in failed" in header_lower or "connection failed" in header_lower:
+            if not self._click(hwnd, (960, 745), client_size):
+                return "WAIT"
+            self.logger.status(f"[Sim #{self.run_num} | Nav] Dismissing Sign in failed modal")
+            return "Title -> dismiss error"
+        if not self._click(hwnd, (960, 540), client_size):
+            return "WAIT"
+        self.logger.status(f"[Sim #{self.run_num} | Nav] Title Screen -> clicking to start")
+        return "Title -> start"
+
+    def _handle_promo(self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]) -> str:
+        target = PROMO_OK_CENTER if "announcement" in obs.header_text.lower() else PROMO_CLOSE_X
+        if not self._click(hwnd, target, client_size):
+            return "WAIT"
+        self.logger.status(f"[Sim #{self.run_num} | Nav] Dismissed popup ({obs.header_text or 'promo'})")
+        return "Promo -> dismiss"
+
+    def _handle_outside_maze(
+        self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]
+    ) -> str:
+        if "quest" in obs.header_text.lower():
+            if not self._click(hwnd, QUEST_SIMULATE_BATTLE_PT, client_size):
+                return "WAIT"
+            self.logger.status(f"[Sim #{self.run_num} | Nav] Quest hub -> clicking SIMULATE BATTLE")
+            return "Nav -> SIMULATE BATTLE"
+        if not self._click(hwnd, BOTTOM_NAV_QUEST_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Sim #{self.run_num} | Nav] Outside ({obs.header_text or '?'}) -> clicking Quest tab"
+        )
+        return "Nav -> Quest tab"
+
+    def _handle_sim_hub(self, hwnd: int, client_size: tuple[int, int]) -> str:
+        self._pending_tower_switch = False
+        pt = _TOWER_POINTS[self.active_tower]
+        if not self._click(hwnd, pt, client_size):
+            return "WAIT"
+        self.logger.status(f"[Sim #{self.run_num} | Nav] Battle Simulation Hub -> {self.active_tower}")
+        return f"Sim Hub -> {self.active_tower}"
+
+    def _handle_sim_stage(
+        self,
+        obs: ScreenObservation,
+        bgr: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        if self._pending_tower_switch:
+            if not self._click(hwnd, SIM_BACK_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Sim #{self.run_num}] Returning to Battle Simulation Hub for {self.active_tower}"
+            )
+            return "Sim Stage -> Back to Hub"
+
+        if obs.area is not None and obs.area != self.current_stage:
+            self.current_stage = obs.area
+            self._defeat_count_on_stage = 0
+            self._auto_form_done_for_stage = False
+
+        if not self.cfg.simulation.auto_run and self.completed_runs >= 1:
+            self.logger.status(
+                f"[Sim #{self.run_num} | Stage {self._stage_str()}] Auto Run disabled after 1 clear -> stopping"
+            )
+            self.stopped = True
+            return "STOP"
+
+        if self.active_tower != "all_attributes" and self.cfg.simulation.stop_on_zero_attempts:
+            attempts_text = self.ocr.read_text(bgr, SIM_ATTEMPTS_BOX).lower()
+            btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
+            if "0 attempts" in attempts_text or btn_color == "grey":
+                if self._advance_tower_or_stop():
+                    if not self._click(hwnd, SIM_BACK_PT, client_size):
+                        return "WAIT"
+                    self.logger.status(
+                        f"[Sim #{self.run_num}] 0 attempts left -> switching to {self.active_tower}"
+                    )
+                    return f"0 attempts -> {self.active_tower}"
+                self.logger.status(
+                    f"[Sim #{self.run_num} | {self.active_tower}] 0 attempts left today -> stopping cleanly"
+                )
+                self.stopped = True
+                return "STOP"
+
+        if not self._click(hwnd, SIM_READY_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] Clicking Ready"
+        )
+        return "Sim Stage -> Ready"
+
+    def _handle_quest_prep(self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int]) -> str:
+        feat_title = self.ocr.read_text(bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX).lower()
+        if "feature unlocked" in feat_title:
+            if not self._click(hwnd, SIM_FEATURE_UNLOCKED_CLOSE_PT, client_size):
+                return "WAIT"
+            self.logger.status(f"[Sim #{self.run_num}] Closing Feature Unlocked modal")
+            return "Quest Prep -> close Feature Unlocked"
+
+        auto_title = self.ocr.read_text(bgr, SIM_AUTO_FORM_TITLE_BOX).lower()
+        if "auto-formation" in auto_title or "auto formation" in auto_title:
+            choice = self.cfg.simulation.auto_formation
+            if choice in _AUTO_FORMATION_POINTS:
+                if not self._click(hwnd, _AUTO_FORMATION_POINTS[choice], client_size):
+                    return "WAIT"
+                self._auto_form_done_for_stage = True
+                self.logger.status(
+                    f"[Sim #{self.run_num} | Stage {self._stage_str()}] Auto-formation -> {choice}"
+                )
+                return f"Auto-formation -> {choice}"
+            if not self._click(hwnd, SIM_AUTO_FORM_CANCEL_PT, client_size):
+                return "WAIT"
+            return "Auto-formation -> Cancel"
+
+        if self.cfg.simulation.auto_formation != "none" and not self._auto_form_done_for_stage:
+            if not self._click(hwnd, SIM_PREP_AUTO_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Sim #{self.run_num} | Stage {self._stage_str()}] Opening Auto-formation"
+            )
+            return "Quest Prep -> Auto"
+
+        if not self._click(hwnd, SIM_PREP_DEPLOY_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] Clicking Deploy"
+        )
+        return "Quest Prep -> Deploy"
+
+    def _handle_combat(
+        self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int], now: float
+    ) -> str:
+        if not self.cfg.combat.auto_skip:
+            if not self._combat_wait_logged:
+                self._combat_wait_logged = True
+                self.logger.status(
+                    f"[Sim #{self.run_num} | Stage {self._stage_str()}] Combat in progress (auto_skip=False)"
+                )
+            return "WAIT"
+
+        if self._last_skip_click_at is not None and (now - self._last_skip_click_at) < self.cfg.combat.skip_retry_sec:
+            return "WAIT"
+
+        if has_skip_button(bgr):
+            if not self._click(hwnd, COMBAT_SKIP_BOX.center(), client_size):
+                return "WAIT"
+            self._last_skip_click_at = now
+            self._combat_wait_logged = False
+            self.logger.status(
+                f"[Sim #{self.run_num} | Stage {self._stage_str()}] Combat -> clicking SKIP"
+            )
+            return "Combat -> SKIP"
+
+        if not self._combat_wait_logged:
+            self._combat_wait_logged = True
+            self.logger.debug(f"[Sim #{self.run_num}] Combat waiting for SKIP")
+        return "WAIT"
+
+    def _handle_victory(self, hwnd: int, client_size: tuple[int, int]) -> str:
+        self._last_skip_click_at = None
+        self._defeat_count_on_stage = 0
+        self._auto_form_done_for_stage = False
+        self.completed_runs += 1
+        self.run_num += 1
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Sim #{self.run_num - 1} | {self.active_tower} | Stage {self._stage_str()}] "
+            "VICTORY -> clicking Next"
+        )
+        if self.cfg.runner.max_runs > 0 and self.completed_runs >= self.cfg.runner.max_runs:
+            self.logger.status(
+                f"Reached max_runs={self.cfg.runner.max_runs} -> stopping cleanly"
+            )
+            self.stopped = True
+        return "Victory -> Next"
+
+    def _handle_defeat(self, hwnd: int, client_size: tuple[int, int]) -> str:
+        self._last_skip_click_at = None
+        self._defeat_count_on_stage += 1
+        if self._defeat_count_on_stage > self.cfg.simulation.max_defeat_retries:
+            if self.cfg.simulation.tower == "daily_then_all" and self._advance_tower_or_stop():
+                self._pending_tower_switch = True
+                if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+                    return "WAIT"
+                self.logger.status(
+                    f"[Sim #{self.run_num}] Defeat limit reached -> switching to {self.active_tower}"
+                )
+                return f"Defeat limit -> {self.active_tower}"
+            self.logger.status(
+                f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] "
+                f"DEFEAT limit reached ({self.cfg.simulation.max_defeat_retries} retries) -> stopping cleanly"
+            )
+            self.stopped = True
+            return "STOP"
+
+        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] "
+            f"DEFEAT ({self._defeat_count_on_stage}/{self.cfg.simulation.max_defeat_retries}) -> retrying"
+        )
+        return "Defeat -> retry"
+
+    def step_once(self) -> str:
+        """Execute a single capture -> classify -> act cycle."""
+        if self.stopped:
+            return "STOP"
+
+        hotkey_action = self._poll_hotkeys()
+        if hotkey_action == "STOP":
+            return "STOP"
+        if self.paused:
+            self._update_panel("PAUSED")
+            return "PAUSED"
+
+        now = self._monotonic()
+        info = self.window_ctrl.find_window()
+        if info is None:
+            if self._check_stall(now, None, "window_missing"):
+                return "STOP"
+            return "WAIT"
+
+        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+        if rgb_img is None:
+            if self._check_stall(now, None, "capture_failed"):
+                return "STOP"
+            return "WAIT"
+
+        client_size = (
+            info.client_size
+            if info.client_size[0] > 0 and info.client_size[1] > 0
+            else (rgb_img.width, rgb_img.height)
+        )
+        bgr = pil_to_bgr(rgb_img)
+        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
+        self.last_state = obs.state
+
+        if obs.state == ScreenState.TRANSITION:
+            return "WAIT"
+
+        self._prev_bgr = bgr
+
+        if obs.state == ScreenState.UNKNOWN:
+            self._update_panel(obs.state.value)
+            if self._check_stall(now, rgb_img, "unknown"):
+                return "STOP"
+            if not self._unknown_wait_logged:
+                self._unknown_wait_logged = True
+                self.logger.debug(
+                    f"[Sim #{self.run_num}] UNKNOWN screen (header={obs.header_text!r}) -> waiting"
+                )
+            return "WAIT"
+
+        self.unknown_since = None
+        self._unknown_wait_logged = False
+        if obs.state != ScreenState.COMBAT:
+            self._combat_wait_logged = False
+
+        self._update_panel(obs.state.value)
+
+        handlers: dict[ScreenState, Callable[[], str]] = {
+            ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(obs, info.hwnd, client_size),
+            ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
+            ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
+            ScreenState.SIM_HUB: lambda: self._handle_sim_hub(info.hwnd, client_size),
+            ScreenState.SIM_STAGE: lambda: self._handle_sim_stage(obs, bgr, info.hwnd, client_size),
+            ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(bgr, info.hwnd, client_size),
+            ScreenState.COMBAT: lambda: self._handle_combat(bgr, info.hwnd, client_size, now),
+            ScreenState.VICTORY: lambda: self._handle_victory(info.hwnd, client_size),
+            ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
+        }
+        handler = handlers.get(obs.state)
+        if handler is None:
+            if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
+                return "STOP"
+            return "WAIT"
+
+        action_result = handler()
+        if action_result in ("WAIT", "STOP", "PAUSED") or obs.state == ScreenState.COMBAT:
+            self._last_action_key = None
+            self._same_action_count = 0
+            return action_result
+
+        key = (obs.state, action_result)
+        if key == self._last_action_key:
+            self._same_action_count += 1
+        else:
+            self._last_action_key = key
+            self._same_action_count = 1
+
+        if self._same_action_count >= 25:
+            stall_path = self.logger.save_stall_frame(
+                rgb_img, f"sim_stuck_{obs.state.value.lower()}"
+            )
+            self.logger.status(
+                f"[Sim #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                f"25x (saved {stall_path.name}) -> stopping"
+            )
+            self.stopped = True
+            return "STOP"
+        return action_result
+
+    def run(self, *, max_steps: int | None = None) -> int:
+        """Run the Battle Simulation FSM until stopped, `max_runs`, or `max_steps` is reached."""
+        steps = 0
+        try:
+            while not self.stopped:
+                if self.cfg.runner.max_runs > 0 and self.completed_runs >= self.cfg.runner.max_runs:
+                    self.logger.status(
+                        f"Reached max_runs={self.cfg.runner.max_runs} -> stopping cleanly"
+                    )
+                    self.stopped = True
+                    break
+                if max_steps is not None and steps >= max_steps:
+                    break
+                result = self.step_once()
+                steps += 1
+                if result == "STOP":
+                    break
+                self._sleep(self.cfg.window.screenshot_interval_sec)
+        except KeyboardInterrupt:
+            self.stopped = True
+            self.logger.status("Interrupted (Ctrl+C) -> stopping cleanly")
+        finally:
+            self._update_panel("STOPPED" if self.stopped else "IDLE")
+        return self.completed_runs

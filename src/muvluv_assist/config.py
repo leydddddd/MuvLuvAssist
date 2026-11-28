@@ -13,6 +13,15 @@ T = TypeVar("T")
 VALID_SPEND_MODES = ("single", "multiple", "maximal")
 VALID_START_AREA_MODES = ("current", "fixed", "progression")
 VALID_DEFEAT_MODES = ("retry", "stop")
+VALID_SIM_TOWERS = (
+    "all_attributes",
+    "aggressive",
+    "smart",
+    "shy",
+    "cute",
+    "daily_then_all",
+)
+VALID_SIM_FORMATIONS = ("none", "attack", "defense", "balance")
 
 
 def _default_tune_up_queue() -> list[TuneUpRule]:
@@ -145,8 +154,19 @@ class RunnerConfig:
 
 
 @dataclass
+class SimulationConfig:
+    """Battle Simulation mode configuration."""
+
+    tower: str = "all_attributes"
+    auto_run: bool = True
+    max_defeat_retries: int = 3
+    auto_formation: str = "none"
+    stop_on_zero_attempts: bool = True
+
+
+@dataclass
 class AppConfig:
-    """Top-level Maze Dive Assistant configuration."""
+    """Top-level Maze Dive & Simulation Assistant configuration."""
 
     window: WindowConfig = field(default_factory=WindowConfig)
     start_area: StartAreaConfig = field(default_factory=StartAreaConfig)
@@ -160,6 +180,7 @@ class AppConfig:
     support: SupportConfig = field(default_factory=SupportConfig)
     tune_up: TuneUpConfig = field(default_factory=TuneUpConfig)
     runner: RunnerConfig = field(default_factory=RunnerConfig)
+    simulation: SimulationConfig = field(default_factory=SimulationConfig)
 
 
 def _deep_merge(
@@ -294,6 +315,9 @@ def _build_config(merged: dict[str, Any]) -> AppConfig:
         runner=_construct_dataclass(
             RunnerConfig, _section_dict(merged, "runner"), "runner"
         ),
+        simulation=_construct_dataclass(
+            SimulationConfig, _section_dict(merged, "simulation"), "simulation"
+        ),
     )
 
 
@@ -342,6 +366,18 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError("runner.stall_timeout_sec must be positive")
     if cfg.runner.max_runs < 0:
         raise ValueError("runner.max_runs must be >= 0")
+
+    if cfg.simulation.tower not in VALID_SIM_TOWERS:
+        raise ValueError(
+            f"Invalid simulation.tower {cfg.simulation.tower!r}; expected one of {VALID_SIM_TOWERS}"
+        )
+    if cfg.simulation.auto_formation not in VALID_SIM_FORMATIONS:
+        raise ValueError(
+            f"Invalid simulation.auto_formation {cfg.simulation.auto_formation!r}; "
+            f"expected one of {VALID_SIM_FORMATIONS}"
+        )
+    if cfg.simulation.max_defeat_retries < 0:
+        raise ValueError("simulation.max_defeat_retries must be >= 0")
 
 
 def load_config(path: Path) -> AppConfig:

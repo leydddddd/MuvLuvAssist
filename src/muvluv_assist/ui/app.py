@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizeGrip,
     QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
+from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController
 from muvluv_assist.win32.window import GameWindowController
@@ -653,12 +655,14 @@ class MazeWorker(QThread):
         verbose: bool = False,
         runner_fn: Callable[[AppConfig, AssistLogger, Callable[[int], bool]], int] | None = None,
         parent: QWidget | None = None,
+        mode: str = "maze",
     ) -> None:
         super().__init__(parent)
         self.cfg = deepcopy(cfg)
         self.log_dir = Path(log_dir)
         self.verbose = verbose
         self._runner_fn = runner_fn
+        self.mode = mode
         self._lock = threading.Lock()
         self._pause_pulses = 0
         self._stop_pulses = 0
@@ -724,21 +728,39 @@ class MazeWorker(QThread):
                 )
                 mode_label = "LIVE"
 
-            logger.status(
-                f"Starting Maze Dive Assistant ({mode_label}) | "
-                f"start_area={self.cfg.start_area.mode}:{self.cfg.start_area.target_area} | "
-                f"max_runs={self.cfg.runner.max_runs} | "
-                f"hotkeys={self.cfg.runner.pause_hotkey}/{self.cfg.runner.stop_hotkey}"
-            )
-            runner = MazeRunner(
-                self.cfg,
-                window_ctrl,
-                input_ctrl,
-                ocr,
-                logger,
-                hotkey_checker=hotkey_checker,
-            )
-            runner.run_loop(max_steps=1 if self.cfg.window.dry_run else None)
+            if self.mode == "simulation":
+                logger.status(
+                    f"Starting Battle Simulation ({mode_label}) | "
+                    f"tower={self.cfg.simulation.tower} | "
+                    f"auto_run={self.cfg.simulation.auto_run} | "
+                    f"max_defeat_retries={self.cfg.simulation.max_defeat_retries} | "
+                    f"auto_formation={self.cfg.simulation.auto_formation}"
+                )
+                sim_runner = SimulationRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                sim_runner.run(max_steps=1 if self.cfg.window.dry_run else None)
+            else:
+                logger.status(
+                    f"Starting Maze Dive Assistant ({mode_label}) | "
+                    f"start_area={self.cfg.start_area.mode}:{self.cfg.start_area.target_area} | "
+                    f"max_runs={self.cfg.runner.max_runs} | "
+                    f"hotkeys={self.cfg.runner.pause_hotkey}/{self.cfg.runner.stop_hotkey}"
+                )
+                runner = MazeRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                runner.run_loop(max_steps=1 if self.cfg.window.dry_run else None)
             self.run_finished.emit(0)
         except Exception as exc:  # noqa: BLE001 - surface runtime failure to UI log
             logger.status(f"Worker stopped with error: {exc}")
@@ -772,7 +794,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v1.3.0")
+        self.setWindowTitle("Muv-LuvAssist v2.0.0")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -864,7 +886,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v1.3.0  |  28 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.0.0  |  29 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -916,7 +938,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_main_placeholder_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_maze_dive_page())
-        self.stack.addWidget(self._build_coming_soon_page())
+        self.stack.addWidget(self._build_simulation_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_coming_soon_page())
         layout.addWidget(self.stack)
@@ -983,6 +1005,80 @@ class MainWindow(QMainWindow):
         layout.addWidget(hint)
         layout.addStretch(1)
         return page
+
+    def _build_simulation_page(self) -> QWidget:
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(6, 6, 8, 6)
+        layout.setSpacing(10)
+
+        tower_box = QGroupBox("Tower Selector", content)
+        tower_layout = QHBoxLayout(tower_box)
+        tower_layout.addWidget(QLabel("Target Tower:", tower_box))
+        self.sim_tower_combo = _NoWheelComboBox(tower_box)
+        for label, key in (
+            ("All Attributes", "all_attributes"),
+            ("Aggressive", "aggressive"),
+            ("Smart", "smart"),
+            ("Shy", "shy"),
+            ("Cute", "cute"),
+            ("Daily Towers -> All Attributes", "daily_then_all"),
+        ):
+            self.sim_tower_combo.addItem(label, userData=key)
+        tower_layout.addWidget(self.sim_tower_combo, 1)
+        layout.addWidget(tower_box)
+
+        run_box = QGroupBox("Run & Defeat Policy", content)
+        run_layout = QVBoxLayout(run_box)
+        self.sim_auto_run_check = QCheckBox(
+            "Auto Run (advance stages continuously)", run_box
+        )
+        self.sim_stop_zero_attempts_check = QCheckBox(
+            "Stop cleanly when 0 daily attempts remain", run_box
+        )
+        defeat_row = QHBoxLayout()
+        defeat_row.addWidget(QLabel("Max Defeat Retries (0 = stop on 1st defeat):", run_box))
+        self.sim_max_defeat_spin = QSpinBox(run_box)
+        self.sim_max_defeat_spin.setRange(0, 20)
+        self.sim_max_defeat_spin.setFixedWidth(80)
+        defeat_row.addWidget(self.sim_max_defeat_spin)
+        defeat_row.addStretch(1)
+        run_layout.addWidget(self.sim_auto_run_check)
+        run_layout.addWidget(self.sim_stop_zero_attempts_check)
+        run_layout.addLayout(defeat_row)
+        layout.addWidget(run_box)
+
+        form_box = QGroupBox("Auto Formation", content)
+        form_layout = QHBoxLayout(form_box)
+        form_layout.addWidget(QLabel("Before Deploy:", form_box))
+        self.sim_auto_form_combo = _NoWheelComboBox(form_box)
+        for label, key in (
+            ("None (Keep Current)", "none"),
+            ("Attack", "attack"),
+            ("Defense", "defense"),
+            ("Balance", "balance"),
+        ):
+            self.sim_auto_form_combo.addItem(label, userData=key)
+        form_layout.addWidget(self.sim_auto_form_combo, 1)
+        layout.addWidget(form_box)
+
+        note = QLabel(
+            "Note: Select this tab and press Start to run Battle Simulation "
+            "(uses Combat Auto Skip and Dry Run settings).",
+            content,
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #365066; font-style: italic;")
+        layout.addWidget(note)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        return scroll
 
     def launch_local_rdp(self) -> None:
         script_path = _find_rdp_script_path()
@@ -1274,6 +1370,14 @@ class MainWindow(QMainWindow):
 
         self.dry_run_check.setChecked(bool(cfg.window.dry_run))
 
+        tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)
+        self.sim_tower_combo.setCurrentIndex(max(0, tower_idx))
+        self.sim_auto_run_check.setChecked(bool(cfg.simulation.auto_run))
+        self.sim_stop_zero_attempts_check.setChecked(bool(cfg.simulation.stop_on_zero_attempts))
+        self.sim_max_defeat_spin.setValue(int(cfg.simulation.max_defeat_retries))
+        form_idx = self.sim_auto_form_combo.findData(cfg.simulation.auto_formation)
+        self.sim_auto_form_combo.setCurrentIndex(max(0, form_idx))
+
     def to_config(self) -> AppConfig:
         cfg = deepcopy(self.cfg)
         raw_area = self.start_area_input.text().strip()
@@ -1310,6 +1414,14 @@ class MainWindow(QMainWindow):
             relic_priority=selected_relics,
             route=replace(cfg.route, priority=selected_routes),
             tune_up=replace(cfg.tune_up, spend_mode=spend_mode, priority_queue=queue),
+            simulation=replace(
+                cfg.simulation,
+                tower=str(self.sim_tower_combo.currentData() or "all_attributes"),
+                auto_run=self.sim_auto_run_check.isChecked(),
+                max_defeat_retries=int(self.sim_max_defeat_spin.value()),
+                auto_formation=str(self.sim_auto_form_combo.currentData() or "none"),
+                stop_on_zero_attempts=self.sim_stop_zero_attempts_check.isChecked(),
+            ),
         )
 
     def append_log(self, line: str) -> None:
@@ -1333,10 +1445,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid Configuration", str(exc))
             return
 
+        active_mode = (
+            "simulation"
+            if self.stack.currentIndex() == _NAV_TABS.index("Simulation")
+            else "maze"
+        )
         worker = (
             self._worker_factory(self.cfg, self.log_dir, self.verbose)
             if self._worker_factory is not None
-            else MazeWorker(self.cfg, self.log_dir, verbose=self.verbose)
+            else MazeWorker(self.cfg, self.log_dir, verbose=self.verbose, mode=active_mode)
         )
         worker.log_line.connect(self.append_log)
         worker.panel_updated.connect(self.status_label.setText)

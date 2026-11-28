@@ -23,6 +23,8 @@ from muvluv_assist.vision.roi import (
     HEADER_TITLE_BOX,
     ORE_PILL_BOX,
     PROGRESS_BOX,
+    SIM_READY_BTN_BOX,
+    SIM_STAGE_BOX,
     START_AREA_DIGITS_BOX,
     TOP_LEFT_BADGE_BOX,
     Box,
@@ -64,6 +66,8 @@ class ScreenState(str, Enum):
     TITLE_SCREEN = "TITLE_SCREEN"
     PROMO_POPUP = "PROMO_POPUP"
     OUTSIDE_MAZE = "OUTSIDE_MAZE"
+    SIM_HUB = "SIM_HUB"
+    SIM_STAGE = "SIM_STAGE"
     LOBBY = "LOBBY"
     QUEST_PREP = "QUEST_PREP"
     COMBAT = "COMBAT"
@@ -206,6 +210,15 @@ def classify_screen(
             ore=read_int_cached(ORE_PILL_BOX),
             header_text=badge,
         )
+    if "battle simulation" in badge_lower:
+        ready_text = read_text_cached(SIM_READY_BTN_BOX).lower()
+        if "ready" in ready_text:
+            return ScreenObservation(
+                state=ScreenState.SIM_STAGE,
+                area=read_int_cached(SIM_STAGE_BOX),
+                header_text=badge,
+            )
+        return ScreenObservation(state=ScreenState.SIM_HUB, header_text=badge)
     if "quest preparation" in badge_lower:
         return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
     if "maze dive" in badge_lower:
