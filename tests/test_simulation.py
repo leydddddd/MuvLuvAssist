@@ -210,3 +210,36 @@ def test_simulation_runner_daily_then_all_switches_on_zero_attempts(
         assert runner.step_once() == "Sim Hub -> smart"
     finally:
         logger.close()
+
+
+def test_level_up_overlay_classified_as_promo_and_dismissed(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    img = Image.new("RGB", CANONICAL_SIZE, (15, 22, 38))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((620, 180, 1300, 265), fill=(245, 248, 252))
+    draw.text((820, 200), "LEVEL UP", fill=(245, 70, 145), font=font_lg)
+    draw.rectangle((620, 320, 1300, 620), fill=(240, 244, 250))
+
+    obs = classify_screen(pil_to_bgr(img), ocr_engine)
+    assert obs.state == ScreenState.PROMO_POPUP
+    assert obs.header_text == "LEVEL UP"
+
+    win_ctrl = FakeWindowController([img])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = SimulationRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Promo -> dismiss"
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [(960, 900)]
+    finally:
+        logger.close()

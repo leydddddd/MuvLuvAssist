@@ -34,6 +34,7 @@ from muvluv_assist.vision.roi import (
 # Secondary canonical ROIs used strictly for fast state disambiguation & summary extraction.
 _RIGHT_VEIL_BOX = Box(550, 120, 1880, 880)
 _PROMO_TITLE_BOX = Box(740, 185, 1180, 260)
+_LEVEL_UP_BOX = Box(600, 175, 1320, 270)
 _COMBAT_TOP_BOX = Box(1320, 5, 1780, 60)
 _CAVE_ORE_BOX = Box(1585, 50, 1710, 105)
 _SEARCH_PROGRESS_BOX = Box(740, 250, 1180, 360)
@@ -320,5 +321,9 @@ def classify_screen(
     title_logo = read_text_cached(_TITLE_LOGO_BOX).lower()
     if "girls" in title_logo and "garden" in title_logo:
         return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="TOUCH TO START")
+
+    level_up_text = read_text_cached(_LEVEL_UP_BOX)
+    if "LEVELUP" in level_up_text.replace(" ", "").upper():
+        return ScreenObservation(state=ScreenState.PROMO_POPUP, header_text="LEVEL UP")
 
     return ScreenObservation(state=ScreenState.UNKNOWN, header_text=header or badge)

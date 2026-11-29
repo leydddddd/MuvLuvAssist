@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
+from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController
@@ -415,19 +416,11 @@ QPushButton#WindowCtrlBtn:hover {{
 
 
 def _find_mascot_path() -> Path | None:
-    for base in (Path.cwd(), *Path(__file__).resolve().parents):
-        candidate = base / "mascot.png"
-        if candidate.is_file():
-            return candidate
-    return None
+    return find_resource("mascot.png", anchor_file=__file__)
 
 
 def _find_rdp_script_path() -> Path | None:
-    for base in (Path.cwd(), *Path(__file__).resolve().parents):
-        candidate = base / "scripts" / "setup_local_rdp.ps1"
-        if candidate.is_file():
-            return candidate
-    return None
+    return find_resource(Path("scripts") / "setup_local_rdp.ps1", anchor_file=__file__)
 
 
 class _DraggableHeaderBar(QFrame):
@@ -778,13 +771,13 @@ class MainWindow(QMainWindow):
         self,
         config_path: Path | None = None,
         *,
-        log_dir: Path = Path("logs"),
+        log_dir: Path | None = None,
         verbose: bool = False,
         worker_factory: Callable[[AppConfig, Path, bool], MazeWorker] | None = None,
     ) -> None:
         super().__init__()
-        self.config_path = config_path or Path("config.yaml")
-        self.log_dir = Path(log_dir)
+        self.config_path = config_path or default_config_path()
+        self.log_dir = Path(log_dir) if log_dir is not None else default_log_dir()
         self.verbose = verbose
         self._worker_factory = worker_factory
         self._worker: MazeWorker | None = None
@@ -794,7 +787,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.0.0")
+        self.setWindowTitle("Muv-LuvAssist v2.0.1")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -886,7 +879,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.0.0  |  29 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.0.1  |  29 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1498,7 +1491,7 @@ class MainWindow(QMainWindow):
 def launch_ui(
     config_path: Path | None = None,
     *,
-    log_dir: Path = Path("logs"),
+    log_dir: Path | None = None,
     verbose: bool = False,
 ) -> int:
     """Create the Qt application and run the Muv-LuvAssist desktop UI event loop."""
@@ -1515,7 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Desktop UI for Muv-Luv Girls Garden X Maze Dive Assistant.",
     )
     parser.add_argument("--config", type=Path, default=None, help="Path to config.yaml")
-    parser.add_argument("--log-dir", type=Path, default=Path("logs"), help="Log directory")
+    parser.add_argument("--log-dir", type=Path, default=None, help="Log directory")
     parser.add_argument("--verbose", action="store_true", help="Stream DEBUG logs to UI")
     args = parser.parse_args(argv)
     return launch_ui(config_path=args.config, log_dir=args.log_dir, verbose=args.verbose)

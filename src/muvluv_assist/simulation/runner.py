@@ -226,7 +226,12 @@ class SimulationRunner:
         return "Title -> start"
 
     def _handle_promo(self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]) -> str:
-        target = PROMO_OK_CENTER if "announcement" in obs.header_text.lower() else PROMO_CLOSE_X
+        hdr_lower = obs.header_text.lower()
+        target = (
+            PROMO_OK_CENTER
+            if ("announcement" in hdr_lower or "level up" in hdr_lower or "purchased" in hdr_lower)
+            else PROMO_CLOSE_X
+        )
         if not self._click(hwnd, target, client_size):
             return "WAIT"
         self.logger.status(f"[Sim #{self.run_num} | Nav] Dismissed popup ({obs.header_text or 'promo'})")

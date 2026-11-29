@@ -259,9 +259,10 @@ class MazeRunner:
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
-        is_purchased = "purchased" in obs.header_text.lower()
-        target_xy = PROMO_OK_CENTER if is_purchased else PROMO_CLOSE_X
-        btn_label = "OK" if is_purchased else "X"
+        hdr_lower = obs.header_text.lower()
+        use_ok_center = "purchased" in hdr_lower or "level up" in hdr_lower
+        target_xy = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
+        btn_label = "OK" if use_ok_center else "X"
         if not self._click(hwnd, target_xy, client_size):
             return "WAIT"
         self.logger.status(
