@@ -159,6 +159,7 @@ class SimulationConfig:
 
     tower: str = "all_attributes"
     auto_run: bool = True
+    auto_skip: bool = True
     max_defeat_retries: int = 3
     auto_formation: str = "none"
     stop_on_zero_attempts: bool = True

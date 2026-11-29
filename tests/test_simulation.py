@@ -258,3 +258,35 @@ def test_sim_defeat_top_banner_and_retry_classified_as_defeat(ocr_engine: OcrEng
 
     obs = classify_screen(pil_to_bgr(img), ocr_engine)
     assert obs.state == ScreenState.DEFEAT
+
+
+def test_sim_combat_skip_uses_combat_skip_box_center(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    img = Image.new("RGB", CANONICAL_SIZE, (16, 36, 92))
+    draw = ImageDraw.Draw(img)
+    font_md = ImageFont.load_default(size=32)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    draw.rectangle((1715, 65, 1890, 128), fill=(0, 210, 245))
+    draw.text((1765, 80), "SKIP", fill=(255, 255, 255), font=font_md)
+
+    win_ctrl = FakeWindowController([img])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                simulation=SimulationConfig(auto_skip=True),
+            ),
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Combat -> SKIP"
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [(1802, 96)]
+    finally:
+        logger.close()

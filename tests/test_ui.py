@@ -254,6 +254,7 @@ def test_ui_simulation_tab_round_trip(tmp_path: Path):
         tower_idx = win.sim_tower_combo.findData("daily_then_all")
         win.sim_tower_combo.setCurrentIndex(tower_idx)
         win.sim_auto_run_check.setChecked(False)
+        win.sim_auto_skip_check.setChecked(False)
         win.sim_stop_zero_attempts_check.setChecked(False)
         win.sim_max_defeat_spin.setValue(5)
         form_idx = win.sim_auto_form_combo.findData("balance")
@@ -262,6 +263,7 @@ def test_ui_simulation_tab_round_trip(tmp_path: Path):
         cfg = win.to_config()
         assert cfg.simulation.tower == "daily_then_all"
         assert cfg.simulation.auto_run is False
+        assert cfg.simulation.auto_skip is False
         assert cfg.simulation.stop_on_zero_attempts is False
         assert cfg.simulation.max_defeat_retries == 5
         assert cfg.simulation.auto_formation == "balance"
@@ -269,6 +271,7 @@ def test_ui_simulation_tab_round_trip(tmp_path: Path):
         win.load_from_config(AppConfig())
         assert win.sim_tower_combo.currentData() == "all_attributes"
         assert win.sim_auto_run_check.isChecked() is True
+        assert win.sim_auto_skip_check.isChecked() is True
         assert win.sim_max_defeat_spin.value() == 3
         assert win.sim_auto_form_combo.currentData() == "none"
     finally:

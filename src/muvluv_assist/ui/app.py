@@ -787,7 +787,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.0.2")
+        self.setWindowTitle("Muv-LuvAssist v2.0.3")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -879,7 +879,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.0.2  |  29 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.0.3  |  29 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1031,6 +1031,9 @@ class MainWindow(QMainWindow):
         self.sim_auto_run_check = QCheckBox(
             "Auto Run (advance stages continuously)", run_box
         )
+        self.sim_auto_skip_check = QCheckBox(
+            "Auto Skip Combat", run_box
+        )
         self.sim_stop_zero_attempts_check = QCheckBox(
             "Stop cleanly when 0 daily attempts remain", run_box
         )
@@ -1042,6 +1045,7 @@ class MainWindow(QMainWindow):
         defeat_row.addWidget(self.sim_max_defeat_spin)
         defeat_row.addStretch(1)
         run_layout.addWidget(self.sim_auto_run_check)
+        run_layout.addWidget(self.sim_auto_skip_check)
         run_layout.addWidget(self.sim_stop_zero_attempts_check)
         run_layout.addLayout(defeat_row)
         layout.addWidget(run_box)
@@ -1366,6 +1370,7 @@ class MainWindow(QMainWindow):
         tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)
         self.sim_tower_combo.setCurrentIndex(max(0, tower_idx))
         self.sim_auto_run_check.setChecked(bool(cfg.simulation.auto_run))
+        self.sim_auto_skip_check.setChecked(bool(cfg.simulation.auto_skip))
         self.sim_stop_zero_attempts_check.setChecked(bool(cfg.simulation.stop_on_zero_attempts))
         self.sim_max_defeat_spin.setValue(int(cfg.simulation.max_defeat_retries))
         form_idx = self.sim_auto_form_combo.findData(cfg.simulation.auto_formation)
@@ -1411,6 +1416,7 @@ class MainWindow(QMainWindow):
                 cfg.simulation,
                 tower=str(self.sim_tower_combo.currentData() or "all_attributes"),
                 auto_run=self.sim_auto_run_check.isChecked(),
+                auto_skip=self.sim_auto_skip_check.isChecked(),
                 max_defeat_retries=int(self.sim_max_defeat_spin.value()),
                 auto_formation=str(self.sim_auto_form_combo.currentData() or "none"),
                 stop_on_zero_attempts=self.sim_stop_zero_attempts_check.isChecked(),

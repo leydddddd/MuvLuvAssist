@@ -352,7 +352,7 @@ class SimulationRunner:
     def _handle_combat(
         self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int], now: float
     ) -> str:
-        if not self.cfg.combat.auto_skip:
+        if not self.cfg.simulation.auto_skip:
             if not self._combat_wait_logged:
                 self._combat_wait_logged = True
                 self.logger.status(
@@ -364,7 +364,7 @@ class SimulationRunner:
             return "WAIT"
 
         if has_skip_button(bgr):
-            if not self._click(hwnd, COMBAT_SKIP_BOX.center(), client_size):
+            if not self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
                 return "WAIT"
             self._last_skip_click_at = now
             self._combat_wait_logged = False
