@@ -146,6 +146,14 @@ Configured in [`.agents/mcp_config.json`](.agents/mcp_config.json) as `muvluv-de
 
 ---
 
+## Illustration Example
+
+<img width="1475" height="850" alt="image" src="https://github.com/user-attachments/assets/74a35288-707a-4b66-9f13-6ffab99d4ded" />
+
+<img width="1475" height="850" alt="image" src="https://github.com/user-attachments/assets/f08e23b9-6407-45b0-9574-db6ae9a67744" />
+
+---
+
 ## Project Structure
 
 ```text
