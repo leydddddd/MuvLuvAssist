@@ -14,9 +14,7 @@
 
 <br>
 
-A Python-based PC game assistant powered by OpenCV, RapidOCR, and a frosted cyan-glass PySide6 desktop UI for **Muv-Luv Girls Garden X** (`muv_luv_girlsgardenx_cl.exe`).
-
-Designed to automate repetitive **Maze Dive** runs, **Battle Simulations**, and post-run **Tune-up** spending with minimal disruption to your desktop.
+A Python-based PC game assistant powered by OpenCV, RapidOCR, and a frosted cyan-glass PySide6 desktop UI for **Muv-Luv Girls Garden X**. Designed to automate repetitive **Maze Dive** runs, **Battle Simulations**, and post-run **Tune-up** spending with minimal disruption to your desktop.
 
 </div>
 
