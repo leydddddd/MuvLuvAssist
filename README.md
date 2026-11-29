@@ -4,8 +4,6 @@
 
 ### Muv-LuvAssist
 
-**Background-capable OCR & Vision Assistant for Muv-Luv Girls Garden X**
-
 ---
 
 <div>
@@ -38,15 +36,10 @@ Designed to automate repetitive **Maze Dive** runs, **Battle Simulations**, and 
 - **Battle Simulation Automation (`SimulationRunner`)**:
   - Supports `all_attributes`, `aggressive`, `smart`, `shy`, `cute`, and `daily_then_all` (`aggressive` → `smart` → `shy` → `cute` → `all_attributes`).
   - Configurable `auto_run`, `max_defeat_retries`, `stop_on_zero_attempts`, and `auto_formation` (`none`, `attack`, `defense`, `balance`).
-- **Frosted Cyan-Glass Desktop UI (`muvluv-assist-ui`)**:
-  - Frameless translucent PySide6 GUI with a live `Log` panel, mascot overlay, `Dry Run` toggle, `Maze Dive` and `Simulation` configuration pages, dynamic Tune-up queue builder, and `config.yaml` persistence.
-- **Desktop MCP Bridge (`muvluv-assist-mcp`)**:
-  - Local Streamable HTTP MCP server (`http://127.0.0.1:8765/mcp`) exposing live capture, `fg_flash` click, OCR box inspection, and single-step Maze Dive execution.
 
 ### Highlights
 
 - **Background Capture & Fast Input**: Uses `PrintWindow(flag=3)` for background frame capture and fast `fg_flash` `SendInput` (`15ms` pre-click / `18ms` mouse-down / `15ms` post-click settle, skipped when already foreground).
-- **16:9 Canonical Scaling**: Targets `1920x1013` canonical client coordinates and scales cleanly across 16:9 window sizes.
 - **Safety & Observability**: `60s` `UNKNOWN` stall timeout, stuck-action guard, `logs/status.log`, rotating `logs/debug.log`, and automatic `logs/stalls/*.png` captures on stalls.
 
 ---
