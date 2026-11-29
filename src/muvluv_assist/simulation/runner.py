@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -292,9 +293,9 @@ class SimulationRunner:
             return "STOP"
 
         if self.active_tower != "all_attributes" and self.cfg.simulation.stop_on_zero_attempts:
-            attempts_text = self.ocr.read_text(bgr, SIM_ATTEMPTS_BOX).lower()
+            attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
             btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
-            if "0 attempts" in attempts_text or btn_color == "grey":
+            if re.search(r"\b0\s*attempts?\b", attempts_text) or btn_color == "grey":
                 if self._advance_tower_or_stop():
                     if not self._click(hwnd, SIM_BACK_PT, client_size):
                         return "WAIT"
@@ -316,14 +317,18 @@ class SimulationRunner:
         return "Sim Stage -> Ready"
 
     def _handle_quest_prep(self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int]) -> str:
-        feat_title = self.ocr.read_text(bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX).lower()
+        feat_title = self.ocr.read_text(
+            crop_canonical(bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX)
+        ).lower()
         if "feature unlocked" in feat_title:
             if not self._click(hwnd, SIM_FEATURE_UNLOCKED_CLOSE_PT, client_size):
                 return "WAIT"
             self.logger.status(f"[Sim #{self.run_num}] Closing Feature Unlocked modal")
             return "Quest Prep -> close Feature Unlocked"
 
-        auto_title = self.ocr.read_text(bgr, SIM_AUTO_FORM_TITLE_BOX).lower()
+        auto_title = self.ocr.read_text(
+            crop_canonical(bgr, SIM_AUTO_FORM_TITLE_BOX)
+        ).lower()
         if "auto-formation" in auto_title or "auto formation" in auto_title:
             choice = self.cfg.simulation.auto_formation
             if choice not in _AUTO_FORMATION_POINTS and self._empty_team_auto_pending:

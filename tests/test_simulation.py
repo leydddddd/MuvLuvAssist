@@ -342,3 +342,31 @@ def test_empty_team_auto_balances_and_toggles_equip_memory(
         ]
     finally:
         logger.close()
+
+
+def test_ten_attempts_left_not_treated_as_zero_attempts(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frame = _make_sim_stage_frame(11, "10 attempts left today")
+    win_ctrl = FakeWindowController([frame])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(tower="daily_then_all", stop_on_zero_attempts=True),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Sim Stage -> Ready"
+        assert runner.active_tower == "aggressive"
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [(1740, 940)]
+    finally:
+        logger.close()
