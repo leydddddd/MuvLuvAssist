@@ -295,7 +295,7 @@ class SimulationRunner:
         if self.active_tower != "all_attributes" and self.cfg.simulation.stop_on_zero_attempts:
             attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
             btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
-            if re.search(r"\b0\s*attempts?\b", attempts_text) or btn_color == "grey":
+            if re.search(r"\b0\s*attempts?\b", attempts_text) or btn_color != "pink":
                 if self._advance_tower_or_stop():
                     if not self._click(hwnd, SIM_BACK_PT, client_size):
                         return "WAIT"

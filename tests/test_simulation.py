@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -52,7 +53,11 @@ def _make_sim_stage_frame(stage: int, attempts_text: str | None = None) -> Image
     draw.rectangle((180, 260, 1720, 820), fill=(240, 244, 250))
     draw.rectangle((1380, 900, 1580, 990), fill=(240, 244, 250))
     draw.text((1410, 920), f"STAGE {stage}", fill=(25, 35, 55), font=font_md)
-    btn_fill = (120, 125, 135) if attempts_text and "0 attempts" in attempts_text.lower() else (245, 70, 145)
+    btn_fill = (
+        (120, 125, 135)
+        if attempts_text and re.search(r"\b0\s*attempts?\b", attempts_text.lower())
+        else (245, 70, 145)
+    )
     draw.rectangle((1585, 895, 1895, 985), fill=btn_fill)
     draw.text((1680, 918), "Ready", fill=(255, 255, 255), font=font_lg)
     if attempts_text:
@@ -368,5 +373,37 @@ def test_ten_attempts_left_not_treated_as_zero_attempts(
         assert runner.step_once() == "Sim Stage -> Ready"
         assert runner.active_tower == "aggressive"
         assert [xy for _, xy, _ in input_ctrl.clicks] == [(1740, 940)]
+    finally:
+        logger.close()
+
+
+def test_disabled_maroon_ready_button_switches_tower_without_attempts_ocr(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frame = _make_sim_stage_frame(11)
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((1585, 895, 1895, 985), fill=(95, 30, 48))
+    draw.text((1680, 918), "Ready", fill=(180, 160, 165), font=ImageFont.load_default(size=44))
+
+    win_ctrl = FakeWindowController([frame])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(tower="daily_then_all", stop_on_zero_attempts=True),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "0 attempts -> smart"
+        assert runner.active_tower == "smart"
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [(70, 50)]
     finally:
         logger.close()

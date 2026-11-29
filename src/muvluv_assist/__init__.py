@@ -1,3 +1,3 @@
 """Muv-Luv Girls Garden X Maze Dive Assistant package."""
 
-__version__ = "2.0.5"
+__version__ = "2.0.6"
