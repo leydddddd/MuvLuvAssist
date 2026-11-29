@@ -162,6 +162,7 @@ class SimulationConfig:
     auto_skip: bool = True
     max_defeat_retries: int = 3
     auto_formation: str = "none"
+    equip_memory: bool = True
     stop_on_zero_attempts: bool = True
 
 

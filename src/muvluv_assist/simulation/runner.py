@@ -32,6 +32,8 @@ from muvluv_assist.vision.roi import (
     SIM_AUTO_FORM_BALANCE_PT,
     SIM_AUTO_FORM_CANCEL_PT,
     SIM_AUTO_FORM_DEFENSE_PT,
+    SIM_AUTO_FORM_MEMORY_BOX,
+    SIM_AUTO_FORM_MEMORY_PT,
     SIM_AUTO_FORM_TITLE_BOX,
     SIM_BACK_PT,
     SIM_CUTE_PT,
@@ -43,6 +45,7 @@ from muvluv_assist.vision.roi import (
     SIM_READY_CTA_PT,
     SIM_SHY_PT,
     SIM_SMART_PT,
+    crop_canonical,
     pil_to_bgr,
 )
 from muvluv_assist.win32.input import InputController
@@ -120,6 +123,7 @@ class SimulationRunner:
         self._last_skip_click_at: float | None = None
         self._defeat_count_on_stage: int = 0
         self._auto_form_done_for_stage: bool = False
+        self._empty_team_auto_pending: bool = False
         self._combat_wait_logged: bool = False
         self._unknown_wait_logged: bool = False
         self._last_action_key: tuple[ScreenState, str] | None = None
@@ -322,10 +326,26 @@ class SimulationRunner:
         auto_title = self.ocr.read_text(bgr, SIM_AUTO_FORM_TITLE_BOX).lower()
         if "auto-formation" in auto_title or "auto formation" in auto_title:
             choice = self.cfg.simulation.auto_formation
+            if choice not in _AUTO_FORMATION_POINTS and self._empty_team_auto_pending:
+                choice = "balance"
             if choice in _AUTO_FORMATION_POINTS:
+                mem_crop = crop_canonical(bgr, SIM_AUTO_FORM_MEMORY_BOX)
+                dark_frac = float(
+                    ((mem_crop[:, :, 0] < 200) & (mem_crop[:, :, 1] < 200) & (mem_crop[:, :, 2] < 200)).mean()
+                )
+                is_checked = dark_frac >= 0.03
+                if is_checked != self.cfg.simulation.equip_memory:
+                    if not self._click(hwnd, SIM_AUTO_FORM_MEMORY_PT, client_size):
+                        return "WAIT"
+                    self.logger.status(
+                        f"[Sim #{self.run_num} | Stage {self._stage_str()}] "
+                        f"Toggling Equip Memory -> {self.cfg.simulation.equip_memory}"
+                    )
+                    return "Auto-formation -> toggle Equip Memory"
                 if not self._click(hwnd, _AUTO_FORMATION_POINTS[choice], client_size):
                     return "WAIT"
                 self._auto_form_done_for_stage = True
+                self._empty_team_auto_pending = False
                 self.logger.status(
                     f"[Sim #{self.run_num} | Stage {self._stage_str()}] Auto-formation -> {choice}"
                 )
@@ -334,12 +354,21 @@ class SimulationRunner:
                 return "WAIT"
             return "Auto-formation -> Cancel"
 
-        if self.cfg.simulation.auto_formation != "none" and not self._auto_form_done_for_stage:
+        deploy_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
+        is_empty_team = deploy_color != "pink"
+        if (
+            self.cfg.simulation.auto_formation != "none" or is_empty_team
+        ) and not self._auto_form_done_for_stage:
+            if is_empty_team and self.cfg.simulation.auto_formation == "none":
+                self._empty_team_auto_pending = True
             if not self._click(hwnd, SIM_PREP_AUTO_PT, client_size):
                 return "WAIT"
-            self.logger.status(
-                f"[Sim #{self.run_num} | Stage {self._stage_str()}] Opening Auto-formation"
+            msg = (
+                "Empty team detected -> opening Auto-formation (balance)"
+                if self._empty_team_auto_pending
+                else "Opening Auto-formation"
             )
+            self.logger.status(f"[Sim #{self.run_num} | Stage {self._stage_str()}] {msg}")
             return "Quest Prep -> Auto"
 
         if not self._click(hwnd, SIM_PREP_DEPLOY_PT, client_size):

@@ -71,6 +71,8 @@ def _make_quest_prep_frame(modal: str | None = None) -> Image.Image:
     if modal == "auto_form":
         draw.rectangle((540, 320, 1380, 390), fill=(245, 248, 252))
         draw.text((640, 338), "Select auto-formation type", fill=(25, 35, 55), font=font_md)
+        draw.rectangle((695, 659, 725, 691), fill=(245, 248, 252))
+        draw.line((700, 675, 710, 685, 722, 664), fill=(90, 110, 130), width=4)
     elif modal == "feature_unlocked":
         draw.rectangle((640, 180, 1280, 265), fill=(30, 140, 245))
         draw.text((760, 205), "Feature Unlocked", fill=(255, 255, 255), font=font_md)
@@ -288,5 +290,55 @@ def test_sim_combat_skip_uses_combat_skip_box_center(
         )
         assert runner.step_once() == "Combat -> SKIP"
         assert [xy for _, xy, _ in input_ctrl.clicks] == [(1802, 96)]
+    finally:
+        logger.close()
+
+
+def test_empty_team_auto_balances_and_toggles_equip_memory(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    empty_prep = _make_quest_prep_frame()  # dark-maroon disabled Deploy button -> empty team
+    ImageDraw.Draw(empty_prep).rectangle((1585, 895, 1895, 985), fill=(95, 30, 48))
+    auto_modal_checked = _make_quest_prep_frame("auto_form")
+
+    auto_modal_unchecked = _make_quest_prep_frame()
+    d = ImageDraw.Draw(auto_modal_unchecked)
+    font_md = ImageFont.load_default(size=32)
+    d.rectangle((540, 320, 1380, 390), fill=(245, 248, 252))
+    d.text((640, 338), "Select auto-formation type", fill=(25, 35, 55), font=font_md)
+    d.rectangle((695, 659, 725, 691), fill=(245, 248, 252))
+
+    ready_prep = _make_quest_prep_frame()
+    ImageDraw.Draw(ready_prep).rectangle((1585, 895, 1895, 985), fill=(245, 70, 145))
+
+    win_ctrl = FakeWindowController(
+        [empty_prep, auto_modal_checked, auto_modal_unchecked, ready_prep]
+    )
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(auto_formation="none", equip_memory=False),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+        )
+        assert runner.step_once() == "Quest Prep -> Auto"
+        assert runner.step_once() == "Auto-formation -> toggle Equip Memory"
+        assert runner.step_once() == "Auto-formation -> balance"
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [
+            (1740, 835),
+            (710, 675),
+            (1170, 505),
+            (1740, 940),
+        ]
     finally:
         logger.close()

@@ -787,7 +787,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.0.3")
+        self.setWindowTitle("Muv-LuvAssist v2.0.4")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -879,7 +879,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.0.3  |  29 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.0.4  |  29 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1051,8 +1051,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(run_box)
 
         form_box = QGroupBox("Auto Formation", content)
-        form_layout = QHBoxLayout(form_box)
-        form_layout.addWidget(QLabel("Before Deploy:", form_box))
+        form_layout = QVBoxLayout(form_box)
+        form_row = QHBoxLayout()
+        form_row.addWidget(QLabel("Before Deploy:", form_box))
         self.sim_auto_form_combo = _NoWheelComboBox(form_box)
         for label, key in (
             ("None (Keep Current)", "none"),
@@ -1061,7 +1062,12 @@ class MainWindow(QMainWindow):
             ("Balance", "balance"),
         ):
             self.sim_auto_form_combo.addItem(label, userData=key)
-        form_layout.addWidget(self.sim_auto_form_combo, 1)
+        form_row.addWidget(self.sim_auto_form_combo, 1)
+        form_layout.addLayout(form_row)
+        self.sim_equip_memory_check = QCheckBox(
+            "Equip a Memory to each student (on Auto)", form_box
+        )
+        form_layout.addWidget(self.sim_equip_memory_check)
         layout.addWidget(form_box)
 
         note = QLabel(
@@ -1375,6 +1381,7 @@ class MainWindow(QMainWindow):
         self.sim_max_defeat_spin.setValue(int(cfg.simulation.max_defeat_retries))
         form_idx = self.sim_auto_form_combo.findData(cfg.simulation.auto_formation)
         self.sim_auto_form_combo.setCurrentIndex(max(0, form_idx))
+        self.sim_equip_memory_check.setChecked(bool(cfg.simulation.equip_memory))
 
     def to_config(self) -> AppConfig:
         cfg = deepcopy(self.cfg)
@@ -1419,6 +1426,7 @@ class MainWindow(QMainWindow):
                 auto_skip=self.sim_auto_skip_check.isChecked(),
                 max_defeat_retries=int(self.sim_max_defeat_spin.value()),
                 auto_formation=str(self.sim_auto_form_combo.currentData() or "none"),
+                equip_memory=self.sim_equip_memory_check.isChecked(),
                 stop_on_zero_attempts=self.sim_stop_zero_attempts_check.isChecked(),
             ),
         )
