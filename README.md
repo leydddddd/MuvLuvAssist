@@ -126,10 +126,6 @@ muvluv-assist --max-runs 0
 | `runner` | Global `pause_hotkey`, `stop_hotkey`, `stall_timeout_sec`, and `max_runs`. |
 | `simulation` | `tower`, `auto_run`, `max_defeat_retries`, `auto_formation`, and `stop_on_zero_attempts`. |
 
-### Background Execution (Zero-Flash via Hyper-V / Local RDP)
-
-Because `UnityWndClass` ignores unfocused `PostMessage` mouse clicks on a single desktop, `fg_flash` briefly focuses the game for each click. For zero-flash execution on your main desktop, run the game and `muvluv-assist-ui` inside a **Hyper-V VM** (or second PC) and connect via `mstsc.exe` using [`scripts/setup_local_rdp.ps1`](scripts/setup_local_rdp.ps1) (or the **Main → Background Session (Local RDP)** panel in the UI).
-
 ### Desktop MCP Server
 
 ```powershell
