@@ -787,7 +787,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.0.1")
+        self.setWindowTitle("Muv-LuvAssist v2.0.2")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -879,7 +879,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.0.1  |  29 November 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.0.2  |  29 November 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)

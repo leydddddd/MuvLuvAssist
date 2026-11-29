@@ -47,6 +47,8 @@ _SUPPORT_CARD_JOIN_BOX = Box(960, 315, 1130, 390)
 _VICTORY_BANNER_BOX = Box(50, 0, 1860, 350)
 _VICTORY_REPORT_BOX = Box(380, 880, 720, 975)
 _DEFEAT_CENTER_BOX = Box(450, 150, 1470, 650)
+_DEFEAT_TOP_BANNER_BOX = Box(200, 10, 1720, 270)
+_DEFEAT_RETRY_BOX = Box(1530, 880, 1890, 980)
 _SIGNIN_ERROR_TITLE_BOX = Box(620, 190, 1300, 275)
 _TITLE_TOUCH_BOX = Box(540, 810, 1380, 930)
 _TITLE_LOGO_BOX = Box(180, 15, 620, 145)
@@ -57,7 +59,7 @@ _OUTSIDE_BADGES = frozenset(
     {"group", "quest", "home", "episodes", "students", "items", "recruit", "shop"}
 )
 _VICTORY_RE = re.compile(r"\b(?:VI)?C?TORY\b")
-_DEFEAT_KEYWORDS = ("DEFEAT", "FAILED", "TRY AGAIN", "RETIRE")
+_DEFEAT_KEYWORDS = ("DEFEAT", "DEFERT", "FAILED", "TRY AGAIN", "RETIRE")
 _SEARCH_AREA_RE = re.compile(r"Area\s*(\d+)", re.IGNORECASE)
 
 
@@ -156,6 +158,14 @@ def _classify_banner_state(
     defeat_banner = read_text_cached(_DEFEAT_CENTER_BOX)
     if _has_defeat_keyword(defeat_banner.upper()):
         return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_banner)
+    defeat_top = read_text_cached(_DEFEAT_TOP_BANNER_BOX)
+    if _has_defeat_keyword(defeat_top.upper()):
+        return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_top)
+    if (
+        "RETRY" in read_text_cached(_DEFEAT_RETRY_BOX).upper()
+        and "BATTLE REPORT" in read_text_cached(_VICTORY_REPORT_BOX).upper()
+    ):
+        return ScreenObservation(state=ScreenState.DEFEAT, header_text="DEFEAT")
     return None
 
 

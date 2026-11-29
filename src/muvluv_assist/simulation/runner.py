@@ -403,10 +403,10 @@ class SimulationRunner:
         if self._defeat_count_on_stage > self.cfg.simulation.max_defeat_retries:
             if self.cfg.simulation.tower == "daily_then_all" and self._advance_tower_or_stop():
                 self._pending_tower_switch = True
-                if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+                if not self._click(hwnd, (140, 935), client_size):
                     return "WAIT"
                 self.logger.status(
-                    f"[Sim #{self.run_num}] Defeat limit reached -> switching to {self.active_tower}"
+                    f"[Sim #{self.run_num}] Defeat limit reached -> returning Home for {self.active_tower}"
                 )
                 return f"Defeat limit -> {self.active_tower}"
             self.logger.status(

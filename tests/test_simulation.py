@@ -243,3 +243,18 @@ def test_level_up_overlay_classified_as_promo_and_dismissed(
         assert [xy for _, xy, _ in input_ctrl.clicks] == [(960, 900)]
     finally:
         logger.close()
+
+
+def test_sim_defeat_top_banner_and_retry_classified_as_defeat(ocr_engine: OcrEngine):
+    img = Image.new("RGB", CANONICAL_SIZE, (15, 22, 38))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((400, 30, 1520, 220), fill=(245, 248, 252))
+    draw.text((840, 95), "DEFERT", fill=(40, 50, 65), font=font_lg)
+    draw.rectangle((380, 880, 720, 975), fill=(245, 248, 252))
+    draw.text((400, 905), "Battle Report", fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((1530, 880, 1890, 980), fill=(245, 248, 252))
+    draw.text((1650, 905), "Retry", fill=(30, 40, 60), font=font_lg)
+
+    obs = classify_screen(pil_to_bgr(img), ocr_engine)
+    assert obs.state == ScreenState.DEFEAT
