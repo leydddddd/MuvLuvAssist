@@ -75,7 +75,7 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
     win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
     try:
         assert win.nav_buttons["Maze Dive"].isChecked()
-        assert len(win.tuneup_rows) == 6
+        assert "Daily" in win.tuneup_tab_buttons
         assert bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
         if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
             assert win.mascot_label is not None
@@ -89,32 +89,39 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         win.area_mode_fixed.setChecked(True)
         win.auto_skip_check.setChecked(False)
         win.defeat_stop_radio.setChecked(True)
-        win.spend_mode_combo.setCurrentText("Multiple")
         win.dry_run_check.setChecked(True)
 
-        initial_rows = len(win.tuneup_rows)
-        # Mining row hides sub-tab (2 columns); Daily/Type Gear/Artifacts show sub-tab (3 columns)
-        assert win.tuneup_rows[1].subtab_combo.isHidden()
-        assert not win.tuneup_rows[0].subtab_combo.isHidden()
+        # Tabbed Tune Up: Mining hides sub-tab column; Type Gear shows Physical/EN/Agile
+        win.tuneup_tab_buttons["Mining"].click()
+        app.processEvents()
+        assert win.tuneup_subtab_col.isHidden()
 
-        win.add_tuneup_row_btn.click()
-        assert len(win.tuneup_rows) == initial_rows + 1
-        win.tuneup_rows[-1].tab_combo.setCurrentText("Artifacts")
-        assert not win.tuneup_rows[-1].subtab_combo.isHidden()
-        win.tuneup_rows[-1].subtab_combo.setCurrentText("EN")
-        win.tuneup_rows[-1].item_combo.setCurrentText("Artifact - DEF")
+        win.tuneup_tab_buttons["Type Gear"].click()
+        app.processEvents()
+        assert not win.tuneup_subtab_col.isHidden()
+        win.tuneup_subtab_buttons["EN"].click()
+        app.processEvents()
+        win._tuneup_item_modes[("Type Gear", "EN", "EN Type Sensor")] = "Skip"
+
+        win._on_panel_updated("Run #3 | Area 050 | Node 9/15 | Ore: 100 | State: LOBBY | Mode: RUNNING")
+        assert win.tuneup_area_lbl.text() == "050"
+        assert win.tuneup_node_lbl.text() == "9/15"
+        assert win.tuneup_runs_lbl.text() == "3"
 
         win.save_current_config()
         reloaded = load_config(cfg_path)
         assert reloaded.start_area.mode == "fixed"
         assert reloaded.start_area.target_area == 20
+        assert any(
+            r.tab == "Type Gear" and r.sub_tab == "EN" and r.item == "EN Type Sensor" and r.target_mode == "skip"
+            for r in reloaded.tune_up.priority_queue
+        )
         assert reloaded.combat.auto_skip is False
         assert reloaded.combat.on_defeat == "stop"
-        assert reloaded.tune_up.spend_mode == "multiple"
         assert reloaded.window.dry_run is True
-        assert reloaded.tune_up.priority_queue[-1].tab == "Artifacts"
-        assert reloaded.tune_up.priority_queue[-1].sub_tab == "EN"
-        assert reloaded.tune_up.priority_queue[-1].item == "Artifact - DEF"
+        assert reloaded.tune_up.priority_queue[-1].tab == "Type Gear"
+        assert reloaded.tune_up.priority_queue[-1].sub_tab == "Agile"
+        assert reloaded.tune_up.priority_queue[-1].item == "Agile Type Jet Engine"
     finally:
         win.close()
 
@@ -225,7 +232,7 @@ def test_ui_progression_mode_size_grip_and_no_wheel_combobox(tmp_path: Path):
         assert cfg.start_area.target_area == 0
 
         # Wheel over closed _NoWheelComboBox must be ignored so scroll area receives it.
-        combo = win.spend_mode_combo
+        combo = win.sim_tower_combo
         before_idx = combo.currentIndex()
         ev = QWheelEvent(
             QPointF(10, 10),

@@ -20,7 +20,7 @@ def test_load_default_config():
     assert cfg.window.pre_click_settle_ms == 15
     assert cfg.window.post_click_settle_ms == 15
     assert cfg.window.dry_run is False
-    assert cfg.start_area.mode in ("current", "fixed")
+    assert cfg.start_area.mode in ("current", "fixed", "progression")
     assert cfg.combat.auto_skip is True
     assert cfg.runner.pause_hotkey == "F8"
     assert cfg.runner.stop_hotkey == "F9"

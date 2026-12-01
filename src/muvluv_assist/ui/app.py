@@ -8,6 +8,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -813,7 +815,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.1.0")
+        self.setWindowTitle("Muv-LuvAssist v2.2.0")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -905,7 +907,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.1.0  |  01 December 2026", bar)
+        title = QLabel("▼   Muv-LuvAssist  |  v2.2.0  |  01 December 2026", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1234,16 +1236,22 @@ class MainWindow(QMainWindow):
         # Tune Up Card
         tune_box = QGroupBox("Tune Up", content)
         tune_layout = QVBoxLayout(tune_box)
-        tune_layout.addWidget(QLabel("Spend Mode", tune_box))
-        self.spend_mode_combo = _NoWheelComboBox(tune_box)
-        self.spend_mode_combo.addItems(["Single", "Multiple", "Maximal"])
-        tune_layout.addWidget(self.spend_mode_combo)
+        tune_layout.setSpacing(8)
 
-        tune_layout.addWidget(QLabel("Priority Queue", tune_box))
-        self.tuneup_rows_container = QVBoxLayout()
-        self.tuneup_rows_container.setSpacing(6)
-        tune_layout.addLayout(self.tuneup_rows_container)
-        self.tuneup_rows: list[TuneUpQueueRow] = []
+        # 1. Live Status Header
+        status_grid = QGridLayout()
+        status_grid.setSpacing(4)
+        self.tuneup_area_lbl = QLabel("-", tune_box)
+        self.tuneup_node_lbl = QLabel("-", tune_box)
+        self.tuneup_runs_lbl = QLabel("0", tune_box)
+        status_grid.addWidget(QLabel("Current Maze Level :", tune_box), 0, 0)
+        status_grid.addWidget(self.tuneup_area_lbl, 0, 1)
+        status_grid.addWidget(QLabel("Current Node :", tune_box), 1, 0)
+        status_grid.addWidget(self.tuneup_node_lbl, 1, 1)
+        status_grid.addWidget(QLabel("Total Run :", tune_box), 2, 0)
+        status_grid.addWidget(self.tuneup_runs_lbl, 2, 1)
+        status_grid.setColumnStretch(1, 1)
+        tune_layout.addLayout(status_grid)
 
         tracker_row = QHBoxLayout()
         self.tuneup_tracker_check = QCheckBox("Use Persistent Tracker", tune_box)
@@ -1255,24 +1263,48 @@ class MainWindow(QMainWindow):
         tracker_row.addWidget(self.tuneup_reset_tracker_btn)
         tune_layout.addLayout(tracker_row)
 
-        tune_btn_row = QHBoxLayout()
-        self.add_tuneup_row_btn = QPushButton("+", tune_box)
-        self.add_tuneup_row_btn.setObjectName("ActionSecondary")
-        self.add_tuneup_row_btn.clicked.connect(lambda: self._add_tuneup_row())
-        self.tuneup_load_catalogue_btn = QPushButton("Load Full Catalogue", tune_box)
-        self.tuneup_load_catalogue_btn.setObjectName("ActionSecondary")
-        self.tuneup_load_catalogue_btn.clicked.connect(self._load_full_tuneup_catalogue)
-        tune_btn_row.addWidget(self.add_tuneup_row_btn)
-        tune_btn_row.addWidget(self.tuneup_load_catalogue_btn)
-        tune_layout.addLayout(tune_btn_row)
+        # 2. Tabbed Catalogue Matrix (Tabs -> Sub-Tabs -> Items)
+        self._tuneup_item_modes: dict[tuple[str, str, str], str] = {}
+        self._active_tuneup_tab: str = "Daily"
+        self._active_tuneup_subtab: str = "Skill Report I"
 
-        note_lbl = QLabel(
-            "Note: When item is maxed, moving to the other item on the queue",
-            tune_box,
-        )
-        note_lbl.setWordWrap(True)
-        note_lbl.setStyleSheet("font-weight: 400; color: #36495c;")
-        tune_layout.addWidget(note_lbl)
+        tab_row = QHBoxLayout()
+        tab_row.setSpacing(6)
+        self.tuneup_tab_group = QButtonGroup(self)
+        self.tuneup_tab_group.setExclusive(True)
+        self.tuneup_tab_buttons: dict[str, QPushButton] = {}
+        for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
+            t_btn = QPushButton(tab_name, tune_box)
+            t_btn.setObjectName("NavButton")
+            t_btn.setCheckable(True)
+            t_btn.clicked.connect(lambda _c=False, t=tab_name: self._on_tuneup_tab_selected(t))
+            self.tuneup_tab_group.addButton(t_btn)
+            self.tuneup_tab_buttons[tab_name] = t_btn
+            tab_row.addWidget(t_btn)
+        tune_layout.addLayout(tab_row)
+
+        matrix_row = QHBoxLayout()
+        matrix_row.setSpacing(8)
+
+        self.tuneup_subtab_col = QWidget(tune_box)
+        self.tuneup_subtab_layout = QVBoxLayout(self.tuneup_subtab_col)
+        self.tuneup_subtab_layout.setContentsMargins(0, 0, 0, 0)
+        self.tuneup_subtab_layout.setSpacing(6)
+        self.tuneup_subtab_group = QButtonGroup(self)
+        self.tuneup_subtab_group.setExclusive(True)
+        self.tuneup_subtab_buttons: dict[str, QPushButton] = {}
+        matrix_row.addWidget(self.tuneup_subtab_col, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.tuneup_items_panel = QFrame(tune_box)
+        self.tuneup_items_layout = QVBoxLayout(self.tuneup_items_panel)
+        self.tuneup_items_layout.setContentsMargins(6, 6, 6, 6)
+        self.tuneup_items_layout.setSpacing(6)
+        matrix_row.addWidget(self.tuneup_items_panel, 1)
+
+        tune_layout.addLayout(matrix_row)
+        self.tuneup_tab_buttons["Daily"].setChecked(True)
+        self._on_tuneup_tab_selected("Daily")
+
         layout.addWidget(tune_box)
 
         layout.addStretch(1)
@@ -1368,26 +1400,97 @@ class MainWindow(QMainWindow):
 
     def _reset_tuneup_tracker(self) -> None:
         TuneUpTracker.load(Path(self.cfg.tune_up.tracker_path)).reset()
+        self._refresh_tuneup_items()
         self.append_log("[INFO] Tune-up tracker reset")
 
-    def _load_full_tuneup_catalogue(self) -> None:
-        existing = {
-            (r.tab_combo.currentText(), r.subtab_combo.currentText() if not r.subtab_combo.isHidden() else "", r.item_combo.currentText())
-            for r in self.tuneup_rows
-        }
-        for tab in ("Daily", "Mining", "Artifacts", "Type Gear"):
-            subtabs = _SUBTABS_BY_TAB.get(tab, ())
-            if not subtabs:
-                for item in _ITEMS_BY_TAB_SUBTAB.get((tab, ""), ()):
-                    if (tab, "", item) not in existing:
-                        self._add_tuneup_row(tab=tab, item=item)
-                        existing.add((tab, "", item))
-            else:
-                for sub in subtabs:
-                    for item in _ITEMS_BY_TAB_SUBTAB.get((tab, sub), ()):
-                        if (tab, sub, item) not in existing:
-                            self._add_tuneup_row(tab=tab, sub_tab=sub, item=item)
-                            existing.add((tab, sub, item))
+    def _on_tuneup_tab_selected(self, tab_name: str) -> None:
+        self._active_tuneup_tab = tab_name
+        while self.tuneup_subtab_layout.count():
+            item = self.tuneup_subtab_layout.takeAt(0)
+            if item.widget() is not None:
+                self.tuneup_subtab_group.removeButton(item.widget())  # type: ignore[arg-type]
+                item.widget().deleteLater()
+        self.tuneup_subtab_buttons.clear()
+
+        subtabs = _SUBTABS_BY_TAB.get(tab_name, ())
+        if not subtabs:
+            self.tuneup_subtab_col.setVisible(False)
+            self._active_tuneup_subtab = ""
+        else:
+            self.tuneup_subtab_col.setVisible(True)
+            for idx, sub in enumerate(subtabs):
+                s_btn = QPushButton(sub, self.tuneup_subtab_col)
+                s_btn.setObjectName("NavButton")
+                s_btn.setCheckable(True)
+                s_btn.setMinimumWidth(115)
+                s_btn.clicked.connect(lambda _c=False, s=sub: self._on_tuneup_subtab_selected(s))
+                self.tuneup_subtab_group.addButton(s_btn)
+                self.tuneup_subtab_buttons[sub] = s_btn
+                self.tuneup_subtab_layout.addWidget(s_btn)
+                if idx == 0:
+                    s_btn.setChecked(True)
+                    self._active_tuneup_subtab = sub
+        self._refresh_tuneup_items()
+
+    def _on_tuneup_subtab_selected(self, sub_name: str) -> None:
+        self._active_tuneup_subtab = sub_name
+        self._refresh_tuneup_items()
+
+    def _refresh_tuneup_items(self) -> None:
+        while self.tuneup_items_layout.count():
+            item = self.tuneup_items_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+            elif item.layout() is not None:
+                while item.layout().count():
+                    child = item.layout().takeAt(0)
+                    if child.widget() is not None:
+                        child.widget().deleteLater()
+
+        tab = self._active_tuneup_tab
+        sub = self._active_tuneup_subtab
+        tracker = (
+            TuneUpTracker.load(Path(self.cfg.tune_up.tracker_path))
+            if self.cfg.tune_up.use_tracker
+            else None
+        )
+        items = _TUNEUP_ITEMS_BY_TAB_SUBTAB.get((tab, sub), ())
+        for name in items:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            badge = ""
+            if tracker is not None:
+                prog = tracker.items.get(f"{tab}|{sub}|{name}")
+                if prog is not None:
+                    if prog.is_maxed:
+                        badge = " [LvMAX]"
+                    elif prog.current_lv is not None and prog.max_lv is not None:
+                        badge = f" [Lv{prog.current_lv}/{prog.max_lv}]"
+            lbl = QLabel(f"{name}{badge}", self.tuneup_items_panel)
+            combo = _NoWheelComboBox(self.tuneup_items_panel)
+            combo.addItems(["Single", "Multiple", "Max", "Skip"])
+            current_mode = self._tuneup_item_modes.get((tab, sub, name), "Max")
+            combo.setCurrentText(current_mode)
+            combo.setFixedWidth(100)
+            combo.currentTextChanged.connect(
+                lambda val, k=(tab, sub, name): self._tuneup_item_modes.__setitem__(k, val)
+            )
+            row.addWidget(lbl, 1)
+            row.addWidget(combo)
+            self.tuneup_items_layout.addLayout(row)
+        self.tuneup_items_layout.addStretch(1)
+
+    def _on_panel_updated(self, text: str) -> None:
+        self.status_label.setText(text)
+        m_run = re.search(r"Run #(\d+)", text)
+        m_area = re.search(r"Area (\d+|\?\?\?)", text)
+        m_node = re.search(r"Node ([^\s|]+)", text)
+        if m_run:
+            self.tuneup_runs_lbl.setText(m_run.group(1))
+        if m_area and m_area.group(1) != "???":
+            self.tuneup_area_lbl.setText(m_area.group(1))
+        if m_node and m_node.group(1) != "?/?":
+            self.tuneup_node_lbl.setText(m_node.group(1))
 
     def _remove_tuneup_row(self, row: TuneUpQueueRow) -> None:
         if row in self.tuneup_rows:
@@ -1428,20 +1531,20 @@ class MainWindow(QMainWindow):
                 route_items.append((label, False))
         self.route_editor.set_items(route_items)
 
-        mode_map = {"single": "Single", "multiple": "Multiple", "maximal": "Maximal"}
-        self.spend_mode_combo.setCurrentText(mode_map.get(cfg.tune_up.spend_mode, "Maximal"))
-
         self.tuneup_tracker_check.setChecked(bool(cfg.tune_up.use_tracker))
-        self._clear_tuneup_rows()
+        self._tuneup_item_modes.clear()
+        mode_label_map = {"single": "Single", "multiple": "Multiple", "maximal": "Max"}
+        default_label = mode_label_map.get(cfg.tune_up.spend_mode, "Max")
         for rule in cfg.tune_up.priority_queue:
-            self._add_tuneup_row(
-                tab=rule.tab,
-                item=rule.item,
-                sub_tab=rule.sub_tab,
-                spend_mode=rule.spend_mode,
-                target_mode=rule.target_mode,
-                target_level=rule.target_level,
-            )
+            sub = rule.sub_tab or _infer_sub_tab(rule.tab, rule.item, None) or ""
+            if rule.target_mode == "skip":
+                val = "Skip"
+            elif rule.spend_mode:
+                val = mode_label_map.get(rule.spend_mode, default_label)
+            else:
+                val = default_label
+            self._tuneup_item_modes[(rule.tab, sub, rule.item)] = val
+        self._refresh_tuneup_items()
 
         self.dry_run_check.setChecked(bool(cfg.window.dry_run))
 
@@ -1476,8 +1579,33 @@ class MainWindow(QMainWindow):
         if not selected_routes:
             selected_routes = list(cfg.route.priority)
 
-        spend_mode = self.spend_mode_combo.currentText().strip().lower()
-        queue = [row.to_rule() for row in self.tuneup_rows]
+        queue: list[TuneUpRule] = []
+        label_to_spend = {"Single": "single", "Multiple": "multiple", "Max": "maximal"}
+        for tab in ("Daily", "Mining", "Artifacts", "Type Gear"):
+            subtabs = _SUBTABS_BY_TAB.get(tab, ())
+            sub_iter = subtabs if subtabs else ("",)
+            for sub in sub_iter:
+                for item in _TUNEUP_ITEMS_BY_TAB_SUBTAB.get((tab, sub), ()):
+                    sel = self._tuneup_item_modes.get((tab, sub, item), "Max")
+                    if sel == "Skip":
+                        queue.append(
+                            TuneUpRule(
+                                tab=tab,
+                                item=item,
+                                sub_tab=sub or None,
+                                target_mode="skip",
+                            )
+                        )
+                    else:
+                        queue.append(
+                            TuneUpRule(
+                                tab=tab,
+                                item=item,
+                                sub_tab=sub or None,
+                                spend_mode=label_to_spend.get(sel, "maximal"),
+                                target_mode="max",
+                            )
+                        )
 
         return replace(
             cfg,
@@ -1492,7 +1620,6 @@ class MainWindow(QMainWindow):
             route=replace(cfg.route, priority=selected_routes),
             tune_up=replace(
                 cfg.tune_up,
-                spend_mode=spend_mode,
                 use_tracker=self.tuneup_tracker_check.isChecked(),
                 priority_queue=queue,
             ),
@@ -1540,7 +1667,7 @@ class MainWindow(QMainWindow):
             else MazeWorker(self.cfg, self.log_dir, verbose=self.verbose, mode=active_mode)
         )
         worker.log_line.connect(self.append_log)
-        worker.panel_updated.connect(self.status_label.setText)
+        worker.panel_updated.connect(self._on_panel_updated)
         worker.run_finished.connect(self._on_worker_finished)
         worker.run_failed.connect(self._on_worker_failed)
 
