@@ -6,6 +6,7 @@ from collections.abc import Callable
 import ctypes
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,6 +29,7 @@ from muvluv_assist.maze.tuneup import (
     _detect_active_tab,
     _match_card_rule,
 )
+from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 from muvluv_assist.vision.matcher import (
     classify_button_color,
     has_pink_cta_bottom_right,
@@ -131,11 +133,17 @@ class MazeRunner:
         )
         self._sleep = sleep_fn
         self._monotonic = monotonic_fn
-        self.tuneup_spender = (
-            tuneup_spender
-            if tuneup_spender is not None
-            else TuneUpSpender(cfg.tune_up, ocr, input_ctrl, logger, sleep_fn=sleep_fn)
-        )
+        if tuneup_spender is not None:
+            self.tuneup_spender = tuneup_spender
+        else:
+            tracker = (
+                TuneUpTracker.load(Path(cfg.tune_up.tracker_path))
+                if cfg.tune_up.use_tracker
+                else None
+            )
+            self.tuneup_spender = TuneUpSpender(
+                cfg.tune_up, ocr, input_ctrl, logger, sleep_fn=sleep_fn, tracker=tracker
+            )
         self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
         self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
         self._max_area_adjust_steps = max(1, int(max_area_adjust_steps))
@@ -252,6 +260,9 @@ class MazeRunner:
     def _update_context_from_obs(self, obs: ScreenObservation) -> None:
         if obs.area is not None:
             self.current_area = obs.area
+            tracker = getattr(self.tuneup_spender, "tracker", None)
+            if tracker is not None:
+                tracker.on_area_seen(obs.area)
         if obs.progress is not None:
             self.current_progress = obs.progress
         if obs.ore is not None:

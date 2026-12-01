@@ -11,6 +11,7 @@ import yaml
 T = TypeVar("T")
 
 VALID_SPEND_MODES = ("single", "multiple", "maximal")
+VALID_TARGET_MODES = ("max", "level", "skip")
 VALID_START_AREA_MODES = ("current", "fixed", "progression")
 VALID_DEFEAT_MODES = ("retry", "stop")
 VALID_SIM_TOWERS = (
@@ -127,6 +128,8 @@ class TuneUpRule:
     item: str
     sub_tab: str | None = None
     spend_mode: str | None = None
+    target_mode: str = "max"
+    target_level: int = 0
 
 
 @dataclass
@@ -139,6 +142,8 @@ class TuneUpConfig:
     maximal_label: str = "Max"
     step_down_to_x1: bool = True
     sweep_type_gear_fallback: bool = True
+    use_tracker: bool = True
+    tracker_path: str = "tuneup_state.json"
     max_clicks_per_item: int = 25
     priority_queue: list[TuneUpRule] = field(default_factory=_default_tune_up_queue)
 
@@ -361,6 +366,13 @@ def validate_config(cfg: AppConfig) -> None:
                 f"Invalid rule.spend_mode {rule.spend_mode!r} for {rule.item!r}; "
                 f"expected one of {VALID_SPEND_MODES}"
             )
+        if rule.target_mode not in VALID_TARGET_MODES:
+            raise ValueError(
+                f"Invalid rule.target_mode {rule.target_mode!r} for {rule.item!r}; "
+                f"expected one of {VALID_TARGET_MODES}"
+            )
+        if rule.target_level < 0:
+            raise ValueError(f"rule.target_level must be >= 0 for {rule.item!r}")
     if cfg.tune_up.max_clicks_per_item < 1:
         raise ValueError("tune_up.max_clicks_per_item must be >= 1")
 

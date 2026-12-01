@@ -13,6 +13,7 @@ import numpy as np
 
 from muvluv_assist.config import TuneUpConfig, TuneUpRule
 from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.tuneup_tracker import TuneUpTracker, parse_level_ratio
 from muvluv_assist.vision.matcher import classify_button_color, is_transition_frame
 from muvluv_assist.vision.ocr import OcrEngine, parse_int, parse_ratio
 from muvluv_assist.vision.roi import (
@@ -183,6 +184,7 @@ class TuneUpSpender:
         settle_sec: float = 0.45,
         toast_wait_sec: float = 0.9,
         sleep_fn: Callable[[float], None] = time.sleep,
+        tracker: TuneUpTracker | None = None,
     ) -> None:
         self.cfg = cfg
         self.ocr = ocr
@@ -191,6 +193,7 @@ class TuneUpSpender:
         self._settle_sec = max(0.0, float(settle_sec))
         self._toast_wait_sec = max(0.0, float(toast_wait_sec))
         self._sleep = sleep_fn
+        self.tracker = tracker
         self._last_capture: np.ndarray | None = None
 
     def read_ore(self, bgr: np.ndarray) -> int | None:
@@ -576,6 +579,15 @@ class TuneUpSpender:
                 return_value=0,
             )
 
+        if self.tracker is not None and self.cfg.use_tracker and self._all_targets_done_in_tracker():
+            return self._finish_with_done(
+                ore,
+                hwnd,
+                client_size,
+                reason=f"[Tune-up | Ore: {ore}] All Tune-up targets already maxed/claimed in tracker ->",
+                return_value=ore,
+            )
+
         assumed_tab: str | None = _detect_active_tab(frame)
         assumed_subtab: str | None = None
         daily_exhausted = False
@@ -597,6 +609,19 @@ class TuneUpSpender:
             )
             if rule_key in session_lvmax:
                 self.logger.debug(f"[Tune-up] Skipping cached LvMAX item {rule.item!r}")
+                continue
+            if (
+                self.tracker is not None
+                and self.cfg.use_tracker
+                and self.tracker.is_item_done(
+                    canonical_tab,
+                    rule.sub_tab,
+                    rule.item,
+                    target_mode=rule.target_mode,
+                    target_level=rule.target_level,
+                )
+            ):
+                self.logger.debug(f"[Tune-up] Skipping tracker-done item {rule.item!r}")
                 continue
 
             if canonical_tab == "Daily" and daily_exhausted:
@@ -620,6 +645,10 @@ class TuneUpSpender:
                 limit = self.read_daily_limit(frame)
                 if limit is not None and limit[0] <= 0:
                     daily_exhausted = True
+                    if self.tracker is not None and self.cfg.use_tracker:
+                        self.tracker.mark_daily_exhausted(rule.sub_tab)
+                    if self.tracker is not None and self.cfg.use_tracker:
+                        self.tracker.mark_daily_exhausted(rule.sub_tab)
                     self.logger.status(
                         f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} -> skipping Daily rules"
                     )
@@ -669,6 +698,8 @@ class TuneUpSpender:
                 limit = self.read_daily_limit(frame)
                 if limit is not None and limit[0] <= 0:
                     daily_exhausted = True
+                    if self.tracker is not None and self.cfg.use_tracker:
+                        self.tracker.mark_daily_exhausted(rule.sub_tab)
 
         if ore > 0 and self.cfg.sweep_type_gear_fallback:
             ore = self._sweep_remaining_ore(
@@ -768,6 +799,31 @@ class TuneUpSpender:
             )
         return ore
 
+    def _all_targets_done_in_tracker(self) -> bool:
+        if self.tracker is None:
+            return False
+        for rule in self.cfg.priority_queue:
+            canon = _canonical_tab_name(rule.tab)
+            if canon is None:
+                continue
+            if not self.tracker.is_item_done(
+                canon,
+                rule.sub_tab,
+                rule.item,
+                target_mode=rule.target_mode,
+                target_level=rule.target_level,
+            ):
+                return False
+        if self.cfg.sweep_type_gear_fallback:
+            for sub_tab in ("Physical", "EN", "Agile"):
+                prefix = "Phys." if sub_tab == "Physical" else sub_tab
+                for suffix in ("Sensor", "Actuator", "Battery", "Jet Engine"):
+                    if not self.tracker.is_item_done(
+                        "Type Gear", sub_tab, f"{prefix} Type {suffix}"
+                    ):
+                        return False
+        return True
+
     def _spend_rule_loop(
         self,
         *,
@@ -809,6 +865,28 @@ class TuneUpSpender:
             if first_level is None:
                 first_level = card.level_text
             last_level = card.level_text
+
+            cur_lv, max_lv = parse_level_ratio(card.level_text)
+            if self.tracker is not None and self.cfg.use_tracker:
+                self.tracker.record_item(
+                    canonical_tab,
+                    rule.sub_tab,
+                    rule.item,
+                    current_lv=cur_lv,
+                    max_lv=max_lv,
+                    is_maxed=(card.button_state == "lvmax"),
+                )
+
+            if (
+                rule.target_mode == "level"
+                and rule.target_level > 0
+                and cur_lv is not None
+                and cur_lv >= rule.target_level
+            ):
+                self.logger.status(
+                    f"[Tune-up | Ore: {ore}] {rule.item} reached target Lv{rule.target_level} -> advancing"
+                )
+                break
 
             if card.button_state == "lvmax":
                 session_lvmax.add(rule_key)
