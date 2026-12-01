@@ -1465,3 +1465,52 @@ def test_progression_mode_auto_starts_from_lobby_area_and_advances_on_win_only(
         assert runner._progression_target_area == 28
     finally:
         logger.close()
+
+
+def test_tuneup_exit_confirmation_clicks_ok_without_rerunning_session(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    tuneup_frame = _make_tuneup_frame(524)
+
+    confirm_frame = _make_tuneup_frame(524)
+    d = ImageDraw.Draw(confirm_frame)
+    font_md = ImageFont.load_default(size=32)
+    d.rectangle((520, 220, 1400, 780), fill=(245, 248, 252))
+    d.text((620, 435), "Quit with Tatsumiya Ore remaining?", fill=(40, 50, 65), font=font_md)
+    d.rectangle((975, 725, 1275, 795), fill=(245, 70, 145))
+    d.text((1095, 745), "OK", fill=(255, 255, 255), font=font_md)
+
+    lobby_frame = _make_lobby_frame(50)
+
+    class _CountingSpender:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def run_spend_session(self, _hwnd, _client_size, _capture_fn) -> int:
+            self.calls += 1
+            win_ctrl.advance()
+            return 524
+
+    win_ctrl = FakeWindowController([tuneup_frame, confirm_frame, lobby_frame])
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    spender = _CountingSpender()
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _sec: None,
+            tuneup_spender=spender,  # type: ignore[arg-type]
+        )
+        assert runner.step_once() == "Tune-up complete (ore=524)"
+        assert runner.step_once() == "Tune-up -> confirm exit"
+        assert spender.calls == 1
+        assert [xy for _, xy, _ in input_ctrl.clicks] == [(1125, 760)]
+        assert runner.step_once() == "Lobby -> Prepare"
+        assert runner._tuneup_done_for_run is False
+    finally:
+        logger.close()

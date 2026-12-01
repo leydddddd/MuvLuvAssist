@@ -131,6 +131,8 @@ TUNEUP_CARD_SLOTS: tuple[Box, ...] = (
     Box(1065, 590, 1795, 767),
 )
 TUNEUP_DONE_PT: tuple[int, int] = (1755, 931)
+TUNEUP_EXIT_CONFIRM_BODY_BOX = Box(540, 410, 1380, 500)
+TUNEUP_EXIT_CONFIRM_OK_PT: tuple[int, int] = (1125, 760)
 
 
 def _validate_size(size: tuple[int, int]) -> tuple[int, int]:

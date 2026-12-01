@@ -47,6 +47,9 @@ from muvluv_assist.vision.roi import (
     QUEST_MAZE_DIVE_PT,
     ROUTE_SELECT_BTN_PT,
     TUNEUP_DONE_PT,
+    TUNEUP_EXIT_CONFIRM_BODY_BOX,
+    TUNEUP_EXIT_CONFIRM_OK_PT,
+    crop_canonical,
     pil_to_bgr,
 )
 from muvluv_assist.win32.input import DryRunInputController, InputController
@@ -152,6 +155,7 @@ class MazeRunner:
         self._last_skip_click_at: float | None = None
         self._last_min_hp_pct: int | None = None
         self._run_completion_pending: bool = False
+        self._tuneup_done_for_run: bool = False
         self._area_adjust_steps: int = 0
         self._combat_wait_logged: bool = False
         self._unknown_wait_logged: bool = False
@@ -692,12 +696,30 @@ class MazeRunner:
                 return None
             return pil_to_bgr(rgb)
 
+        confirm_text = self.ocr.read_text(
+            crop_canonical(bgr, TUNEUP_EXIT_CONFIRM_BODY_BOX)
+        ).lower()
+        if "remaining" in confirm_text or "carried over" in confirm_text or "quit with" in confirm_text:
+            if not self._click(hwnd, TUNEUP_EXIT_CONFIRM_OK_PT, client_size):
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Tune-up] Exit confirmation (remaining Ore) -> clicking OK"
+            )
+            return "Tune-up -> confirm exit"
+
+        if self._tuneup_done_for_run:
+            if not self._click(hwnd, TUNEUP_DONE_PT, client_size):
+                return "WAIT"
+            self.logger.status(f"[Run #{self.run_num} | Tune-up] Already finished -> clicking Done")
+            return "Tune-up -> Done"
+
         remaining_ore = self.tuneup_spender.run_spend_session(
             hwnd, client_size, _capture_tuneup_bgr
         )
         if self.stopped:
             self._update_panel("STOPPED")
             return "STOP"
+        self._tuneup_done_for_run = True
         if remaining_ore >= 0:
             self.current_ore = remaining_ore
         self.logger.status(
@@ -776,6 +798,8 @@ class MazeRunner:
             self._combat_wait_logged = False
         if obs.state != ScreenState.SELECT_ROUTE:
             self._empty_route_polls = 0
+        if obs.state != ScreenState.TUNE_UP:
+            self._tuneup_done_for_run = False
 
         self._update_context_from_obs(obs)
         self._update_panel(obs.state.value)
