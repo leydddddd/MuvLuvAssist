@@ -275,7 +275,11 @@ class MazeRunner:
         client_size: tuple[int, int],
     ) -> str:
         hdr_lower = obs.header_text.lower()
-        use_ok_center = "purchased" in hdr_lower or "level up" in hdr_lower
+        use_ok_center = (
+            "purchased" in hdr_lower
+            or "level up" in hdr_lower
+            or "achievements unlocked" in hdr_lower
+        )
         target_xy = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
         btn_label = "OK" if use_ok_center else "X"
         if not self._click(hwnd, target_xy, client_size):
@@ -390,9 +394,14 @@ class MazeRunner:
                 target_area = self.cfg.start_area.target_area
             if obs.area != target_area:
                 if self._area_adjust_steps >= self._max_area_adjust_steps:
+                    if rgb_img is not None:
+                        stall_path = self.logger.save_stall_frame(rgb_img, "area_adjust_exceeded")
+                        note = f"saved {stall_path.name}"
+                    else:
+                        note = "no frame available"
                     self.logger.status(
                         f"[Run #{self.run_num} | Area {self._area_str()}] Start Area "
-                        f"adjustment exceeded {self._max_area_adjust_steps} steps -> stopping"
+                        f"adjustment exceeded {self._max_area_adjust_steps} steps ({note}) -> stopping"
                     )
                     self.stopped = True
                     return "STOP"

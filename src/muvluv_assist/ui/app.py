@@ -59,6 +59,7 @@ _NAV_TABS: tuple[str, ...] = (
     "Simulation",
     "Exercises",
     "Event",
+    "Setting",
 )
 
 _ROUTE_LABELS: dict[str, str] = {
@@ -962,6 +963,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_simulation_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_coming_soon_page())
+        self.stack.addWidget(self._build_setting_page())
         layout.addWidget(self.stack)
 
         maze_idx = _NAV_TABS.index("Maze Dive")
@@ -1167,6 +1169,49 @@ class MainWindow(QMainWindow):
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setStyleSheet("font-style: italic; font-size: 16px; color: #3d4d5e;")
         layout.addWidget(lbl)
+        return page
+
+    def _build_setting_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(10)
+
+        cfg_box = QGroupBox("Configuration", page)
+        cfg_layout = QVBoxLayout(cfg_box)
+        cfg_layout.setSpacing(8)
+
+        cfg_layout.addWidget(QLabel("Config File:", cfg_box))
+        self.setting_config_path_lbl = QLabel(str(self.config_path), cfg_box)
+        self.setting_config_path_lbl.setWordWrap(True)
+        self.setting_config_path_lbl.setStyleSheet("color: #354759;")
+        cfg_layout.addWidget(self.setting_config_path_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.setting_save_btn = QPushButton("Save", cfg_box)
+        self.setting_save_btn.clicked.connect(self.save_current_config)
+        self.setting_load_btn = QPushButton("Load", cfg_box)
+        self.setting_load_btn.clicked.connect(self.load_saved_config)
+        self.setting_reset_btn = QPushButton("Reset", cfg_box)
+        self.setting_reset_btn.clicked.connect(self.reset_default_config)
+        btn_row.addWidget(self.setting_save_btn)
+        btn_row.addWidget(self.setting_load_btn)
+        btn_row.addWidget(self.setting_reset_btn)
+        cfg_layout.addLayout(btn_row)
+
+        note = QLabel(
+            "Save writes current GUI settings to disk. "
+            "Load reloads the saved file. "
+            "Reset restores default settings.",
+            cfg_box,
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size: 11px; color: #546677;")
+        cfg_layout.addWidget(note)
+
+        layout.addWidget(cfg_box)
+        layout.addStretch(1)
         return page
 
     def _build_maze_dive_page(self) -> QScrollArea:
@@ -1645,6 +1690,19 @@ class MainWindow(QMainWindow):
             self.append_log(f"[INFO] Saved configuration to {self.config_path}")
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Save Config Failed", str(exc))
+
+    def load_saved_config(self) -> None:
+        try:
+            self.cfg = load_config(self.config_path)
+            self.load_from_config(self.cfg)
+            self.append_log(f"[INFO] Loaded configuration from {self.config_path}")
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Load Config Failed", str(exc))
+
+    def reset_default_config(self) -> None:
+        self.cfg = AppConfig()
+        self.load_from_config(self.cfg)
+        self.append_log("[INFO] Reset configuration to defaults (click Save to persist)")
 
     def start_runner(self) -> None:
         if self._worker is not None and self._worker.isRunning():

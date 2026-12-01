@@ -34,6 +34,7 @@ from muvluv_assist.vision.roi import (
 # Secondary canonical ROIs used strictly for fast state disambiguation & summary extraction.
 _RIGHT_VEIL_BOX = Box(550, 120, 1880, 880)
 _PROMO_TITLE_BOX = Box(740, 185, 1180, 260)
+_ACHIEVEMENTS_TITLE_BOX = Box(620, 40, 1300, 120)
 _LEVEL_UP_BOX = Box(600, 175, 1320, 270)
 _COMBAT_TOP_BOX = Box(1320, 5, 1780, 60)
 _CAVE_ORE_BOX = Box(1585, 50, 1710, 105)
@@ -200,6 +201,12 @@ def classify_screen(
         return ScreenObservation(
             state=ScreenState.PROMO_POPUP,
             header_text=promo_title or "PROMO",
+        )
+
+    if "achievements unlocked" in read_text_cached(_ACHIEVEMENTS_TITLE_BOX).lower():
+        return ScreenObservation(
+            state=ScreenState.PROMO_POPUP,
+            header_text="Achievements Unlocked",
         )
 
     header = read_text_cached(HEADER_TITLE_BOX)

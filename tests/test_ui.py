@@ -80,7 +80,7 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
             assert win.mascot_label is not None
 
-        for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Maze Dive"):
+        for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Setting", "Maze Dive"):
             win.nav_buttons[tab_name].click()
             app.processEvents()
             assert win.nav_buttons[tab_name].isChecked()
@@ -122,6 +122,20 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         assert reloaded.tune_up.priority_queue[-1].tab == "Type Gear"
         assert reloaded.tune_up.priority_queue[-1].sub_tab == "Agile"
         assert reloaded.tune_up.priority_queue[-1].item == "Agile Type Jet Engine"
+
+        # Setting page: Reset restores defaults in UI, Load reloads saved file
+        win.nav_buttons["Setting"].click()
+        app.processEvents()
+        win.setting_reset_btn.click()
+        app.processEvents()
+        assert win.dry_run_check.isChecked() is False
+        assert win.auto_skip_check.isChecked() is True
+
+        win.setting_load_btn.click()
+        app.processEvents()
+        assert win.dry_run_check.isChecked() is True
+        assert win.auto_skip_check.isChecked() is False
+        assert win.start_area_input.text() == "20"
     finally:
         win.close()
 
