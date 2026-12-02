@@ -49,7 +49,12 @@ from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
-from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController
+from muvluv_assist.win32.input import (
+    DirectBridgeInputController,
+    DryRunInputController,
+    FgFlashInputController,
+    StealthFollowInputController,
+)
 from muvluv_assist.win32.window import GameWindowController
 
 _NAV_TABS: tuple[str, ...] = (
@@ -741,13 +746,37 @@ class MazeWorker(QThread):
                 )
                 mode_label = "DRY-RUN"
             else:
-                input_ctrl = FgFlashInputController(
-                    cooldown_sec=self.cfg.window.click_cooldown_sec,
-                    mouse_down_ms=self.cfg.window.mouse_down_ms,
-                    canonical_size=self.cfg.window.canonical_size,
-                    pre_click_settle_ms=self.cfg.window.pre_click_settle_ms,
-                    post_click_settle_ms=self.cfg.window.post_click_settle_ms,
-                )
+                exec_mode = getattr(self.cfg.window, "execution_mode", "semi_background")
+                if exec_mode == "direct_bridge":
+                    input_ctrl = DirectBridgeInputController(
+                        cooldown_sec=self.cfg.window.click_cooldown_sec,
+                        mouse_down_ms=self.cfg.window.mouse_down_ms,
+                        canonical_size=self.cfg.window.canonical_size,
+                        bridge_url=self.cfg.window.bridge_url,
+                        timeout_sec=self.cfg.window.bridge_timeout_sec,
+                    )
+                elif exec_mode == "semi_background_2":
+                    input_ctrl = StealthFollowInputController(
+                        cooldown_sec=self.cfg.window.click_cooldown_sec,
+                        mouse_down_ms=self.cfg.window.mouse_down_ms,
+                        canonical_size=self.cfg.window.canonical_size,
+                        pre_click_settle_ms=self.cfg.window.pre_click_settle_ms,
+                        post_click_settle_ms=self.cfg.window.post_click_settle_ms,
+                        force_client_size=self.cfg.window.force_client_size,
+                        idle_defer_ms=self.cfg.window.idle_defer_ms,
+                        idle_max_wait_ms=self.cfg.window.idle_max_wait_ms,
+                    )
+                else:
+                    input_ctrl = FgFlashInputController(
+                        cooldown_sec=self.cfg.window.click_cooldown_sec,
+                        mouse_down_ms=self.cfg.window.mouse_down_ms,
+                        canonical_size=self.cfg.window.canonical_size,
+                        pre_click_settle_ms=self.cfg.window.pre_click_settle_ms,
+                        post_click_settle_ms=self.cfg.window.post_click_settle_ms,
+                        cloak=(exec_mode != "foreground"),
+                        idle_defer_ms=self.cfg.window.idle_defer_ms,
+                        idle_max_wait_ms=self.cfg.window.idle_max_wait_ms,
+                    )
                 mode_label = "LIVE"
 
             if self.mode == "simulation":
@@ -1210,6 +1239,18 @@ class MainWindow(QMainWindow):
         note.setStyleSheet("font-size: 11px; color: #546677;")
         cfg_layout.addWidget(note)
 
+        exec_row = QHBoxLayout()
+        exec_row.addWidget(QLabel("Execution Mode:", cfg_box))
+        self.execution_mode_combo = _NoWheelComboBox(cfg_box)
+        self.execution_mode_combo.addItem("Foreground", "foreground")
+        self.execution_mode_combo.addItem("Semi-Background", "semi_background")
+        self.execution_mode_combo.addItem("Semi-Background 2", "semi_background_2")
+        self.execution_mode_combo.addItem("Direct Bridge", "direct_bridge")
+        exec_idx = self.execution_mode_combo.findData(self.cfg.window.execution_mode)
+        self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
+        exec_row.addWidget(self.execution_mode_combo, 1)
+        cfg_layout.addLayout(exec_row)
+
         layout.addWidget(cfg_box)
         layout.addStretch(1)
         return page
@@ -1592,6 +1633,8 @@ class MainWindow(QMainWindow):
         self._refresh_tuneup_items()
 
         self.dry_run_check.setChecked(bool(cfg.window.dry_run))
+        exec_idx = self.execution_mode_combo.findData(cfg.window.execution_mode)
+        self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
 
         tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)
         self.sim_tower_combo.setCurrentIndex(max(0, tower_idx))
@@ -1654,7 +1697,11 @@ class MainWindow(QMainWindow):
 
         return replace(
             cfg,
-            window=replace(cfg.window, dry_run=self.dry_run_check.isChecked()),
+            window=replace(
+                cfg.window,
+                dry_run=self.dry_run_check.isChecked(),
+                execution_mode=str(self.execution_mode_combo.currentData() or "semi_background"),
+            ),
             start_area=replace(cfg.start_area, mode=area_mode, target_area=target_area),
             combat=replace(
                 cfg.combat,

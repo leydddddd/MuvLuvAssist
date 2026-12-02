@@ -326,3 +326,42 @@ def test_ctypes_input_struct_size_and_left_up_sent_on_sleep_interrupt(monkeypatc
 
     # MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004
     assert sent_events == [(0, 0x0002), (0, 0x0004)]
+
+
+def test_direct_bridge_input_controller_posts_scaled_click_and_handles_errors(monkeypatch):
+    import json
+    import urllib.error
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    posted = []
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        posted.append((req.full_url, json.loads(req.data.decode("utf-8")), timeout))
+        return FakeResp(b'{"clicked": true, "target": "Btn_Prepare"}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ctrl = DirectBridgeInputController(cooldown_sec=0.0, mouse_down_ms=20, timeout_sec=1.5)
+    assert ctrl.click_client(101, (960, 506), (1280, 675)) is True
+    assert len(posted) == 1
+    assert posted[0][0] == "http://127.0.0.1:8766/click"
+    assert posted[0][1] == {"x": 640, "y": 337, "hold_ms": 20}
+
+    def fail_urlopen(req, timeout=0):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
+    with pytest.raises(RuntimeError, match="Direct Bridge unreachable"):
+        ctrl.click_client(101, (960, 506), (1280, 675))

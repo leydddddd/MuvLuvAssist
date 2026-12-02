@@ -10,3 +10,7 @@ explore_captures/
 *.egg-info/
 build/
 dist/
+
+re_dump/
+# Local-only internal bridge / RE artifacts
+bridge_plugin/

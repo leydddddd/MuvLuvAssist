@@ -136,6 +136,11 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         assert win.dry_run_check.isChecked() is True
         assert win.auto_skip_check.isChecked() is False
         assert win.start_area_input.text() == "20"
+
+        idx = win.execution_mode_combo.findData("direct_bridge")
+        assert idx >= 0
+        win.execution_mode_combo.setCurrentIndex(idx)
+        assert win.to_config().window.execution_mode == "direct_bridge"
     finally:
         win.close()
 

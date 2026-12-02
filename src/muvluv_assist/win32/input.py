@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
+import urllib.error
+import urllib.request
 from typing import Protocol
 
 from muvluv_assist.logging_setup import AssistLogger
@@ -66,6 +69,9 @@ class FgFlashInputController:
         canonical_size: tuple[int, int] = DEFAULT_CANONICAL_SIZE,
         pre_click_settle_ms: int = 35,
         post_click_settle_ms: int = 35,
+        cloak: bool = True,
+        idle_defer_ms: int = 350,
+        idle_max_wait_ms: int = 1500,
     ) -> None:
         if cooldown_sec < 0:
             raise ValueError("cooldown_sec must be non-negative")
@@ -81,8 +87,21 @@ class FgFlashInputController:
         self.canonical_size = canonical_size
         self.pre_click_settle_ms = int(pre_click_settle_ms)
         self.post_click_settle_ms = int(post_click_settle_ms)
+        self.cloak = bool(cloak)
+        self.idle_defer_ms = int(idle_defer_ms)
+        self.idle_max_wait_ms = int(idle_max_wait_ms)
         self._api: InputApi = api if api is not None else CtypesWin32Api()
         self._last_click_time: float | None = None
+
+    def _wait_for_user_idle(
+        self, max_wait_sec: float = 1.5, idle_threshold_ms: int = 350
+    ) -> None:
+        is_active = getattr(self._api, "is_user_active", None)
+        if is_active is None:
+            return
+        deadline = time.monotonic() + max_wait_sec
+        while time.monotonic() < deadline and is_active(idle_threshold_ms):
+            time.sleep(0.05)
 
     def click_client(
         self,
@@ -100,10 +119,23 @@ class FgFlashInputController:
 
         prev_fg = self._api.get_foreground()
         already_fg = prev_fg == hwnd
+        if not already_fg and self.cloak:
+            self._wait_for_user_idle(
+                max_wait_sec=self.idle_max_wait_ms / 1000.0,
+                idle_threshold_ms=self.idle_defer_ms,
+            )
+
         prev_cursor: tuple[int, int] | None = None
+        prev_exstyle: int | None = None
+        cloaked = False
+        cloak_fn = getattr(self._api, "cloak_window", None) if self.cloak else None
+        uncloak_fn = getattr(self._api, "uncloak_window", None) if self.cloak else None
         try:
             prev_cursor = self._api.get_cursor_pos()
             if not already_fg:
+                if cloak_fn is not None:
+                    prev_exstyle = cloak_fn(hwnd)
+                    cloaked = True
                 self._api.attach_set_foreground(hwnd)
             self._api.set_cursor_pos(screen_xy)
             if self.pre_click_settle_ms > 0:
@@ -118,6 +150,8 @@ class FgFlashInputController:
                 if prev_fg and not already_fg:
                     self._api.restore_foreground(prev_fg)
             finally:
+                if cloaked and uncloak_fn is not None:
+                    uncloak_fn(hwnd, prev_exstyle)
                 if prev_cursor is not None:
                     self._api.set_cursor_pos(prev_cursor)
 
@@ -159,11 +193,174 @@ class DryRunInputController:
         return True
 
 
+class StealthFollowInputController:
+    """Delivers zero-cursor-jump clicks by cloaking and moving the game window under the cursor."""
+
+    def __init__(
+        self,
+        cooldown_sec: float,
+        mouse_down_ms: int,
+        api: InputApi | None = None,
+        canonical_size: tuple[int, int] = DEFAULT_CANONICAL_SIZE,
+        pre_click_settle_ms: int = 15,
+        post_click_settle_ms: int = 15,
+        force_client_size: tuple[int, int] | None = None,
+        idle_defer_ms: int = 350,
+        idle_max_wait_ms: int = 1500,
+    ) -> None:
+        self.cooldown_sec = float(cooldown_sec)
+        self.mouse_down_ms = int(mouse_down_ms)
+        self.canonical_size = canonical_size
+        self.pre_click_settle_ms = int(pre_click_settle_ms)
+        self.post_click_settle_ms = int(post_click_settle_ms)
+        self.force_client_size = force_client_size
+        self.idle_defer_ms = int(idle_defer_ms)
+        self.idle_max_wait_ms = int(idle_max_wait_ms)
+        self._api: InputApi = api if api is not None else CtypesWin32Api()
+        self._last_click_time: float | None = None
+        self._prepared_hwnd: int | None = None
+
+    def _wait_for_user_idle(self) -> None:
+        is_active = getattr(self._api, "is_user_active", None)
+        if is_active is None:
+            return
+        deadline = time.monotonic() + (self.idle_max_wait_ms / 1000.0)
+        while time.monotonic() < deadline and is_active(self.idle_defer_ms):
+            time.sleep(0.05)
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        """Move cloaked `hwnd` so `canonical_xy` lands under the stationary cursor, nudge, and click."""
+        now = time.monotonic()
+        if _is_cooldown_active(self._last_click_time, self.cooldown_sec, now):
+            return False
+
+        if self._prepared_hwnd != hwnd:
+            ensure_unmax = getattr(self._api, "ensure_unmaximized", None)
+            if ensure_unmax is not None:
+                ensure_unmax(hwnd, self.force_client_size)
+            self._prepared_hwnd = hwnd
+
+        client_xy = scale_client_point(canonical_xy, client_size, self.canonical_size)
+        prev_fg = self._api.get_foreground()
+        already_fg = prev_fg == hwnd
+        if not already_fg:
+            self._wait_for_user_idle()
+
+        get_rect = getattr(self._api, "get_window_rect", None)
+        move_win = getattr(self._api, "move_window", None)
+        cloak_fn = getattr(self._api, "cloak_window", None)
+        uncloak_fn = getattr(self._api, "uncloak_window", None)
+        nudge_fn = getattr(self._api, "send_mouse_nudge", None)
+        clip_fn = getattr(self._api, "clip_cursor", None)
+
+        rest_pos: tuple[int, int] | None = None
+        prev_exstyle: int | None = None
+        cloaked = False
+        clipped = False
+        try:
+            if not already_fg and cloak_fn is not None:
+                prev_exstyle = cloak_fn(hwnd)
+                cloaked = True
+
+            if not already_fg and get_rect is not None and move_win is not None:
+                w_left, w_top, _, _ = get_rect(hwnd)
+                rest_pos = (w_left, w_top)
+                c_origin_x, c_origin_y = self._api.client_to_screen(hwnd, (0, 0))
+                ox = c_origin_x - w_left
+                oy = c_origin_y - w_top
+                cx, cy = self._api.get_cursor_pos()
+                if clip_fn is not None:
+                    clip_fn((cx, cy, cx + 2, cy + 2))
+                    clipped = True
+                move_win(hwnd, cx - client_xy[0] - ox, cy - client_xy[1] - oy)
+
+            if not already_fg:
+                self._api.attach_set_foreground(hwnd)
+            if self.pre_click_settle_ms > 0:
+                time.sleep(self.pre_click_settle_ms / 1000.0)
+            if nudge_fn is not None:
+                nudge_fn(1, 0)
+                time.sleep(0.018)
+            self._api.send_left_click(self.mouse_down_ms)
+            if self.post_click_settle_ms > 0:
+                time.sleep(self.post_click_settle_ms / 1000.0)
+            self._last_click_time = time.monotonic()
+            return True
+        finally:
+            try:
+                if clipped and clip_fn is not None:
+                    clip_fn(None)
+                if prev_fg and not already_fg:
+                    self._api.restore_foreground(prev_fg)
+            finally:
+                if rest_pos is not None and move_win is not None:
+                    move_win(hwnd, rest_pos[0], rest_pos[1])
+                if cloaked and uncloak_fn is not None:
+                    uncloak_fn(hwnd, prev_exstyle)
+
+
+class DirectBridgeInputController:
+    """Delivers zero-flash, zero-focus clicks via a local HTTP UI bridge."""
+
+    def __init__(
+        self,
+        cooldown_sec: float,
+        mouse_down_ms: int = 20,
+        canonical_size: tuple[int, int] = DEFAULT_CANONICAL_SIZE,
+        bridge_url: str = "http://127.0.0.1:8766",
+        timeout_sec: float = 1.5,
+    ) -> None:
+        self.cooldown_sec = float(cooldown_sec)
+        self.mouse_down_ms = int(mouse_down_ms)
+        self.canonical_size = canonical_size
+        self.bridge_url = bridge_url.rstrip("/")
+        self.timeout_sec = float(timeout_sec)
+        self._last_click_time: float | None = None
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        """Scale `canonical_xy` and POST `/click` to the local bridge without touching focus."""
+        now = time.monotonic()
+        if _is_cooldown_active(self._last_click_time, self.cooldown_sec, now):
+            return False
+
+        cx, cy = scale_client_point(canonical_xy, client_size, self.canonical_size)
+        payload = json.dumps({"x": cx, "y": cy, "hold_ms": self.mouse_down_ms}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.bridge_url}/click",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"Direct Bridge unreachable at {self.bridge_url}/click: {exc}. "
+                "Ensure the game is running with the bridge plugin loaded."
+            ) from exc
+
+        self._last_click_time = time.monotonic()
+        return bool(body.get("clicked", False))
+
+
 __all__ = [
     "DEFAULT_CANONICAL_SIZE",
+    "DirectBridgeInputController",
     "DryRunInputController",
     "FgFlashInputController",
     "INPUT",
     "InputController",
+    "StealthFollowInputController",
     "scale_client_point",
 ]

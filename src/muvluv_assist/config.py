@@ -53,6 +53,12 @@ class WindowConfig:
     pre_click_settle_ms: int = 15
     post_click_settle_ms: int = 15
     dry_run: bool = False
+    execution_mode: str = "semi_background"
+    force_client_size: tuple[int, int] | None = None
+    idle_defer_ms: int = 350
+    idle_max_wait_ms: int = 1500
+    bridge_url: str = "http://127.0.0.1:8766"
+    bridge_timeout_sec: float = 1.5
 
 
 @dataclass

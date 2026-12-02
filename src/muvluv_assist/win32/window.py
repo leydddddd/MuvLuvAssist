@@ -298,14 +298,14 @@ def _configure_user32(user32: Any) -> None:
     user32.PrintWindow.restype = wintypes.BOOL
 
 
-def _build_mouse_input(flags: int) -> INPUT:
+def _build_mouse_input(flags: int, dx: int = 0, dy: int = 0) -> INPUT:
     """Create a Win32 mouse INPUT record with the given MOUSEEVENTF_* flags."""
     return INPUT(
         type=INPUT_MOUSE,
         union=_INPUT_UNION(
             mi=MOUSEINPUT(
-                dx=0,
-                dy=0,
+                dx=dx,
+                dy=dy,
                 mouseData=0,
                 dwFlags=flags,
                 time=0,
@@ -639,6 +639,103 @@ class CtypesWin32Api:
 
         if up_error is not None:
             raise up_error
+
+    def is_user_active(self, idle_threshold_ms: int = 350) -> bool:
+        """Return True if a mouse button is held or user input occurred within `idle_threshold_ms`."""
+        vk_lbutton = 0x01
+        vk_rbutton = 0x02
+        if (self._user32.GetAsyncKeyState(vk_lbutton) & 0x8000) or (
+            self._user32.GetAsyncKeyState(vk_rbutton) & 0x8000
+        ):
+            return True
+
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not self._user32.GetLastInputInfo(ctypes.byref(lii)):
+            return False
+        tick_now = self._kernel32.GetTickCount() & 0xFFFFFFFF
+        elapsed_ms = (tick_now - lii.dwTime) & 0xFFFFFFFF
+        return elapsed_ms < idle_threshold_ms
+
+    def cloak_window(self, hwnd: int) -> int | None:
+        """Set `WS_EX_LAYERED` + `LWA_ALPHA=1` on `hwnd`, returning previous exstyle."""
+        gwl_exstyle = -20
+        ws_ex_layered = 0x00080000
+        lwa_alpha = 0x00000002
+        prev_exstyle = int(self._user32.GetWindowLongW(hwnd, gwl_exstyle))
+        if not (prev_exstyle & ws_ex_layered):
+            self._user32.SetWindowLongW(hwnd, gwl_exstyle, prev_exstyle | ws_ex_layered)
+        self._user32.SetLayeredWindowAttributes(hwnd, 0, 1, lwa_alpha)
+        return prev_exstyle
+
+    def uncloak_window(self, hwnd: int, prev_exstyle: int | None) -> None:
+        """Restore `hwnd` opacity to 255 and restore `prev_exstyle` if it lacked `WS_EX_LAYERED`."""
+        gwl_exstyle = -20
+        ws_ex_layered = 0x00080000
+        lwa_alpha = 0x00000002
+        self._user32.SetLayeredWindowAttributes(hwnd, 0, 255, lwa_alpha)
+        if prev_exstyle is not None and not (prev_exstyle & ws_ex_layered):
+            self._user32.SetWindowLongW(hwnd, gwl_exstyle, prev_exstyle)
+
+    def get_window_rect(self, hwnd: int) -> tuple[int, int, int, int]:
+        """Return outer window `(left, top, right, bottom)` in screen coordinates."""
+        rect = wintypes.RECT()
+        self._user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+
+    def move_window(self, hwnd: int, x: int, y: int) -> None:
+        """Move `hwnd` to `(x, y)` without resizing, activating, or changing z-order."""
+        swp_nosize = 0x0001
+        swp_nozorder = 0x0004
+        swp_noactivate = 0x0010
+        self._user32.SetWindowPos(hwnd, 0, int(x), int(y), 0, 0, swp_nosize | swp_nozorder | swp_noactivate)
+
+    def ensure_unmaximized(
+        self, hwnd: int, force_client_size: tuple[int, int] | None = None
+    ) -> None:
+        """Restore `hwnd` if maximized and optionally resize its client area."""
+        sw_restore = 9
+        if self._user32.IsZoomed(hwnd):
+            self._user32.ShowWindow(hwnd, sw_restore)
+        if force_client_size is not None:
+            target_w, target_h = force_client_size
+            wrect = wintypes.RECT()
+            crect = wintypes.RECT()
+            self._user32.GetWindowRect(hwnd, ctypes.byref(wrect))
+            self._user32.GetClientRect(hwnd, ctypes.byref(crect))
+            chrome_w = (wrect.right - wrect.left) - (crect.right - crect.left)
+            chrome_h = (wrect.bottom - wrect.top) - (crect.bottom - crect.top)
+            swp_nomove = 0x0002
+            swp_nozorder = 0x0004
+            swp_noactivate = 0x0010
+            self._user32.SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                int(target_w + chrome_w),
+                int(target_h + chrome_h),
+                swp_nomove | swp_nozorder | swp_noactivate,
+            )
+
+    def send_mouse_nudge(self, dx: int = 1, dy: int = 0) -> None:
+        """Send a 1px relative mouse move and back so Unity updates its hover raycast."""
+        mouseeventf_move = 0x0001
+        fwd = _build_mouse_input(mouseeventf_move, dx=dx, dy=dy)
+        back = _build_mouse_input(mouseeventf_move, dx=-dx, dy=-dy)
+        self._user32.SendInput(1, ctypes.byref(fwd), ctypes.sizeof(INPUT))
+        self._user32.SendInput(1, ctypes.byref(back), ctypes.sizeof(INPUT))
+
+    def clip_cursor(self, rect: tuple[int, int, int, int] | None) -> None:
+        """Confine cursor to `(left, top, right, bottom)` or pass `None` to release."""
+        if rect is None:
+            self._user32.ClipCursor(None)
+            return
+        r = wintypes.RECT(int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        self._user32.ClipCursor(ctypes.byref(r))
 
 
 class GameWindowController:
