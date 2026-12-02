@@ -1,8 +1,5 @@
 <div align="center">
-
-<img src="./mascot.png" alt="Muv-LuvAssist Mascot" width="220" />
-
-### Muv-LuvAssist
+### Muv-LuvAssist ###
 
 ---
 
@@ -123,69 +120,6 @@ muvluv-assist --max-runs 0
 | `tune_up` | `spend_mode` (`single`, `multiple`, `maximal`), multiplier labels, `sweep_type_gear_fallback`, and `priority_queue`. |
 | `runner` | Global `pause_hotkey`, `stop_hotkey`, `stall_timeout_sec`, and `max_runs`. |
 | `simulation` | `tower`, `auto_run`, `max_defeat_retries`, `auto_formation`, and `stop_on_zero_attempts`. |
-
-### Desktop MCP Server
-
-```powershell
-muvluv-assist-mcp
-```
-
-*(or `python -m muvluv_assist.mcp_server`)*
-
-Configured in [`.agents/mcp_config.json`](.agents/mcp_config.json) as `muvluv-desktop` on `http://127.0.0.1:8765/mcp`:
-
-| Tool | Description |
-| :--- | :--- |
-| `wake_and_capture` | Wake the game window if minimized, send it back, capture PNG, and classify screen state. |
-| `capture_and_inspect` | Capture the current background frame without waking and classify it. |
-| `click_canonical` | Click canonical `1920x1013` coordinates `(x, y)` via `fg_flash` and optionally capture after. |
-| `ocr_box` | Run RapidOCR on a canonical `(x1, y1, x2, y2)` region of the current frame. |
-| `step_maze_once` | Execute one `MazeRunner.step_once()` cycle and return the action and resulting state. |
-
----
-
-## Illustration Example
-
-<img width="1475" height="850" alt="image" src="https://github.com/user-attachments/assets/74a35288-707a-4b66-9f13-6ffab99d4ded" />
-
-<img width="1475" height="850" alt="image" src="https://github.com/user-attachments/assets/f08e23b9-6407-45b0-9574-db6ae9a67744" />
-
----
-
-## Project Structure
-
-```text
-MuvLuvAssist/
-├── .agents/mcp_config.json         # Local MCP client configuration
-├── config.yaml                     # Runtime YAML configuration
-├── mascot.png                      # UI mascot overlay asset
-├── pyproject.toml                  # Package metadata, entrypoints, pytest config
-├── requirements.txt                # Runtime & test dependencies
-├── scripts/
-│   └── setup_local_rdp.ps1         # Windows 10/11 Pro Local RDP setup helper
-├── src/muvluv_assist/
-│   ├── cli.py                      # `muvluv-assist` CLI entrypoint
-│   ├── config.py                   # Dataclass schema & YAML deep-merge loader
-│   ├── logging_setup.py            # Status & rotating debug loggers
-│   ├── mcp_server.py               # `muvluv-assist-mcp` Streamable HTTP server
-│   ├── maze/
-│   │   ├── policies.py             # Route, relic, shop, event, and support policies
-│   │   ├── runner.py               # Maze Dive FSM runner & hotkey/stall handling
-│   │   ├── states.py               # ScreenState enum & OpenCV/RapidOCR classifier
-│   │   └── tuneup.py               # Post-run Tune-up priority spender
-│   ├── simulation/
-│   │   └── runner.py               # Battle Simulation FSM runner
-│   ├── ui/
-│   │   └── app.py                  # `muvluv-assist-ui` PySide6 desktop GUI
-│   ├── vision/
-│   │   ├── matcher.py              # Color/template/button matchers
-│   │   ├── ocr.py                  # RapidOCR wrapper & numeric/ratio parsers
-│   │   └── roi.py                  # Canonical 1920x1013 ROI boxes & coordinates
-│   └── win32/
-│       ├── input.py                # `FgFlashInputController` & `DryRunInputController`
-│       └── window.py               # `GameWindowController` & `PrintWindow` capture
-└── tests/                          # Unit & FSM test suite
-```
 
 ---
 
