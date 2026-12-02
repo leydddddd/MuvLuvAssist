@@ -137,3 +137,30 @@ def save_roster(entries: dict[int, RosterEntry], path: Path) -> None:
         }
     }
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def sync_roster_from_bridge(
+    roster: dict[int, RosterEntry],
+    bridge_characters: list[dict[str, Any]],
+    path: Path | None = None,
+) -> int:
+    """Sync `roster` from `GET /roster` payload: mark returned units owned, others unowned."""
+    for entry in roster.values():
+        entry.owned = False
+
+    owned_count = 0
+    for item in bridge_characters:
+        cid = int(item["character_id"])
+        lv = max(1, int(item.get("level", 1)))
+        rar = max(1, int(item.get("rarity", 1)))
+        if cid in roster:
+            roster[cid].owned = True
+            roster[cid].level = lv
+            roster[cid].rarity = rar
+        else:
+            roster[cid] = RosterEntry(character_id=cid, owned=True, level=lv, rarity=rar)
+        owned_count += 1
+
+    if path is not None:
+        save_roster(roster, path)
+    return owned_count

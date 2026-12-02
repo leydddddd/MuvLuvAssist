@@ -500,6 +500,43 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
     assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
     assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
 
+
+def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
+    import urllib.error
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def ok_urlopen(req, timeout=0):
+        if req.full_url.endswith("/state"):
+            return FakeResp(b'{"ok": true, "maze": {"area": 50, "ore": 124}}')
+        return FakeResp(b'{"ok": true, "characters": [{"character_id": 1, "level": 80, "rarity": 7}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", ok_urlopen)
+    ctrl = DirectBridgeInputController(cooldown_sec=0.0)
+    st = ctrl.get_state()
+    assert st is not None and st["maze"]["area"] == 50
+    ros = ctrl.get_roster()
+    assert ros == [{"character_id": 1, "level": 80, "rarity": 7}]
+
+    def fail_urlopen(req, timeout=0):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
+    assert ctrl.get_state() is None
+    assert ctrl.get_roster() is None
+
     # Occluded by another root HWND -> also falls back cleanly
     calls.clear()
 
@@ -547,3 +584,40 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
 
     assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
     assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
+
+
+def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
+    import urllib.error
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def ok_urlopen(req, timeout=0):
+        if req.full_url.endswith("/state"):
+            return FakeResp(b'{"ok": true, "maze": {"area": 50, "ore": 124}}')
+        return FakeResp(b'{"ok": true, "characters": [{"character_id": 1, "level": 80, "rarity": 7}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", ok_urlopen)
+    ctrl = DirectBridgeInputController(cooldown_sec=0.0)
+    st = ctrl.get_state()
+    assert st is not None and st["maze"]["area"] == 50
+    ros = ctrl.get_roster()
+    assert ros == [{"character_id": 1, "level": 80, "rarity": 7}]
+
+    def fail_urlopen(req, timeout=0):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
+    assert ctrl.get_state() is None
+    assert ctrl.get_roster() is None

@@ -1344,9 +1344,12 @@ class MainWindow(QMainWindow):
         self.solver_bulk_lv_btn.clicked.connect(self._apply_bulk_owned_level)
         self.solver_save_roster_btn = QPushButton("Save Roster", roster_box)
         self.solver_save_roster_btn.clicked.connect(self._save_solver_roster)
+        self.solver_sync_roster_btn = QPushButton("Sync Roster from Game", roster_box)
+        self.solver_sync_roster_btn.clicked.connect(self._sync_roster_from_game)
         helper_row.addWidget(self.solver_bulk_lv_spin)
         helper_row.addWidget(self.solver_bulk_lv_btn)
         helper_row.addStretch(1)
+        helper_row.addWidget(self.solver_sync_roster_btn)
         helper_row.addWidget(self.solver_save_roster_btn)
         r_layout.addLayout(helper_row)
 
@@ -1467,6 +1470,32 @@ class MainWindow(QMainWindow):
         self._sync_solver_roster_from_ui()
         save_roster(self._solver_roster, self._solver_roster_path)
         self.append_log(f"[INFO] Saved roster to {self._solver_roster_path}")
+
+    def _sync_roster_from_game(self) -> None:
+        from muvluv_assist.solver.roster import sync_roster_from_bridge
+
+        ctrl = DirectBridgeInputController(
+            cooldown_sec=0.0,
+            bridge_url=self.cfg.window.bridge_url,
+            timeout_sec=self.cfg.window.bridge_timeout_sec,
+        )
+        chars = ctrl.get_roster()
+        if chars is None:
+            QMessageBox.warning(
+                self,
+                "Sync Roster Failed",
+                f"Direct Bridge is not reachable at {self.cfg.window.bridge_url}/roster.",
+            )
+            return
+        count = sync_roster_from_bridge(self._solver_roster, chars, self._solver_roster_path)
+        for cid, _attr, _disp, _w, chk, lv_spin, rar_cb in self._solver_rows:
+            e = self._solver_roster.get(cid)
+            if e is not None:
+                chk.setChecked(e.owned)
+                lv_spin.setValue(e.level)
+                ridx = rar_cb.findData(e.rarity)
+                rar_cb.setCurrentIndex(max(0, ridx))
+        self.append_log(f"[INFO] Synced {count} owned units from MemoryDB")
 
     def _inspect_solver_stage(self) -> None:
         from muvluv_assist.solver.analyzer import analyze_simulation_stage

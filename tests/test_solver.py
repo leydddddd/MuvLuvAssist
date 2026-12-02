@@ -100,3 +100,22 @@ def test_party_bonus_combinations():
 
     _, b5_clever = compute_party_bonus_score([_u(1, 1), _u(2, 1), _u(3, 1), _u(4, 1), _u(5, 6)])
     assert any("Clever 1+" in b and "+30% DEF" in b for b in b5_clever)
+
+
+def test_sync_roster_from_bridge_updates_owned_and_unowned(tmp_path: Path):
+    from muvluv_assist.solver.roster import sync_roster_from_bridge
+
+    db = _synthetic_db()
+    rpath = tmp_path / "roster.yaml"
+    roster = load_roster(rpath, db)
+    roster[4].owned = True  # previously owned
+
+    count = sync_roster_from_bridge(
+        roster,
+        [{"character_id": 1, "level": 80, "rarity": 7}, {"character_id": 2, "level": 90, "rarity": 9}],
+        rpath,
+    )
+    assert count == 2
+    assert roster[1].owned is True and roster[1].level == 80 and roster[1].rarity == 7
+    assert roster[2].owned is True and roster[2].level == 90 and roster[2].rarity == 9
+    assert roster[4].owned is False  # unmarked when absent from bridge payload

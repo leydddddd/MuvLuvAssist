@@ -418,6 +418,25 @@ class DirectBridgeInputController:
         res = self._post_json("/battle/skip")
         return bool(res.get("skipped", False))
 
+    def _get_json(self, path: str) -> dict[str, Any] | None:
+        req = urllib.request.Request(f"{self.bridge_url}{path}", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return None
+
+    def get_state(self) -> dict[str, Any] | None:
+        """Fetch live game state via `GET /state`, returning `None` if unreachable."""
+        return self._get_json("/state")
+
+    def get_roster(self) -> list[dict[str, Any]] | None:
+        """Fetch live owned characters via `GET /roster`, returning `None` if unreachable."""
+        data = self._get_json("/roster")
+        if not data or not isinstance(data.get("characters"), list):
+            return None
+        return data["characters"]
+
 
 __all__ = [
     "DEFAULT_CANONICAL_SIZE",
