@@ -282,17 +282,25 @@ class MazeRunner:
         client_size: tuple[int, int],
     ) -> str:
         hdr_lower = obs.header_text.lower()
+        ui_close_pt = (
+            self._tick_ui_match.buttons.get("popup_close")
+            if self._tick_ui_match is not None
+            else None
+        )
         use_ok_center = (
             "purchased" in hdr_lower
             or "level up" in hdr_lower
             or "achievements unlocked" in hdr_lower
+            or "info" in hdr_lower
+            or "ui modal" in hdr_lower
         )
-        target_xy = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
-        btn_label = "OK" if use_ok_center else "X"
+        target_xy = ui_close_pt or (PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X)
+        btn_src = "UI" if ui_close_pt is not None else "OCR"
+        btn_label = "OK" if (use_ok_center or ui_close_pt is not None) else "X"
         if not self._click(hwnd, target_xy, client_size):
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Promo] Dismissed {obs.header_text or 'popup'} -> clicked {btn_label}"
+            f"[Run #{self.run_num} | Promo] [{btn_src}] Dismissed {obs.header_text or 'popup'} -> clicked {btn_label}"
         )
         return f"Promo -> {btn_label}"
 
@@ -363,17 +371,29 @@ class MazeRunner:
             return "Nav -> Maze Mode NORMAL"
 
         if "quest" in obs.header_text.lower():
-            if not self._click(hwnd, QUEST_MAZE_DIVE_PT, client_size):
+            maze_dive_pt = (
+                self._tick_ui_match.raw_by_text.get("maze dive")
+                if self._tick_ui_match is not None
+                else None
+            )
+            btn_src = "UI" if maze_dive_pt is not None else "OCR"
+            if not self._click(hwnd, maze_dive_pt or QUEST_MAZE_DIVE_PT, client_size):
                 return "WAIT"
             self.logger.status(
-                f"[Run #{self.run_num} | Nav] Quest hub -> clicking MAZE DIVE"
+                f"[Run #{self.run_num} | Nav] [{btn_src}] Quest hub -> clicking MAZE DIVE"
             )
             return "Nav -> MAZE DIVE"
 
-        if not self._click(hwnd, BOTTOM_NAV_QUEST_PT, client_size):
+        quest_pt = (
+            self._tick_ui_match.buttons.get("quest_tab")
+            if self._tick_ui_match is not None
+            else None
+        )
+        btn_src = "UI" if quest_pt is not None else "OCR"
+        if not self._click(hwnd, quest_pt or BOTTOM_NAV_QUEST_PT, client_size):
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Nav] Outside Maze ({obs.header_text or '?'}) -> clicking Quest tab"
+            f"[Run #{self.run_num} | Nav] [{btn_src}] Outside Maze ({obs.header_text or '?'}) -> clicking Quest tab"
         )
         return "Nav -> Quest tab"
 
@@ -412,15 +432,22 @@ class MazeRunner:
                     )
                     self.stopped = True
                     return "STOP"
-                arrow_pt = (
+                arrow_key = "arrow_right" if obs.area < target_area else "arrow_left"
+                ui_arrow_pt = (
+                    self._tick_ui_match.buttons.get(arrow_key)
+                    if self._tick_ui_match is not None
+                    else None
+                )
+                arrow_pt = ui_arrow_pt or (
                     LOBBY_ARROW_RIGHT_PT if obs.area < target_area else LOBBY_ARROW_LEFT_PT
                 )
+                btn_src = "UI" if ui_arrow_pt is not None else "OCR"
                 arrow_sym = ">" if obs.area < target_area else "<"
                 if not self._click(hwnd, arrow_pt, client_size):
                     return "WAIT"
                 self._area_adjust_steps += 1
                 self.logger.status(
-                    f"[Run #{self.run_num} | Area {obs.area:03d}] Start Area {obs.area:03d} "
+                    f"[Run #{self.run_num} | Area {obs.area:03d}] [{self._area_source}/{btn_src}] Start Area {obs.area:03d} "
                     f"!= target {target_area:03d} -> clicking {arrow_sym}"
                 )
                 return f"Start Area {obs.area:03d} -> {target_area:03d} ({arrow_sym})"
@@ -492,16 +519,22 @@ class MazeRunner:
                             self._last_skip_click_at = now
                             self._combat_wait_logged = False
                             self.logger.status(
-                                f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> skipped via Direct Bridge"
+                                f"[Run #{self.run_num} | Area {self._area_str()}] [MemoryDB] Combat -> skipped via Direct Bridge"
                             )
                             return "Combat -> SKIP"
                     except Exception:
                         pass
-                if self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
+                skip_pt = (
+                    self._tick_ui_match.buttons.get("skip")
+                    if self._tick_ui_match is not None
+                    else None
+                )
+                btn_src = "UI" if skip_pt is not None else "OCR"
+                if self._click(hwnd, skip_pt or COMBAT_SKIP_BOX.center, client_size):
                     self._last_skip_click_at = now
                     self._combat_wait_logged = False
                     self.logger.status(
-                        f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> clicked SKIP"
+                        f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] Combat -> clicked SKIP"
                     )
                     return "Combat -> SKIP"
             self.logger.debug(
@@ -524,12 +557,18 @@ class MazeRunner:
     ) -> str:
         self._last_skip_click_at = None
         self._last_battle_at = self._monotonic()
-        if not has_pink_cta_bottom_right(bgr):
+        next_pt = (
+            self._tick_ui_match.buttons.get("next")
+            if self._tick_ui_match is not None
+            else None
+        )
+        if next_pt is None and not has_pink_cta_bottom_right(bgr):
             return "WAIT"
-        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+        btn_src = "UI" if next_pt is not None else "OCR"
+        if not self._click(hwnd, next_pt or _NEXT_CTA_PT, client_size):
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()}] VICTORY -> clicking Next"
+            f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] VICTORY -> clicking Next"
         )
         return "Victory -> Next"
 
@@ -612,15 +651,22 @@ class MazeRunner:
         min_hp = read_lowest_squad_hp(bgr, self.ocr)
         self._last_min_hp_pct = min_hp
         chosen = choose_route_node(nodes, min_hp, self.cfg.route)
+        select_pt = (
+            self._tick_ui_match.buttons.get("select_route")
+            if self._tick_ui_match is not None
+            else None
+        )
+        btn_src = "UI" if select_pt is not None else "OCR"
+
         if chosen is None:
             self._empty_route_polls += 1
             if self._empty_route_polls < 3:
                 return "WAIT"
-            if not self._click(hwnd, ROUTE_SELECT_BTN_PT, client_size):
+            if not self._click(hwnd, select_pt or ROUTE_SELECT_BTN_PT, client_size):
                 return "WAIT"
             self._empty_route_polls = 0
             self.logger.status(
-                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Route fallback -> Select Route"
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Route fallback -> Select Route"
             )
             return "Route -> fallback Select Route"
 
@@ -630,19 +676,19 @@ class MazeRunner:
                 return "WAIT"
             options = [node.node_type for node in nodes]
             self.logger.status(
-                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [OCR] "
                 f"Route options: {options} (min_hp={min_hp}%) -> Selecting {chosen.node_type}"
             )
             return f"Route select {chosen.node_type}"
 
         if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
             self._enforce_battle_pacing()
-        if not self._click(hwnd, ROUTE_SELECT_BTN_PT, client_size):
+        if not self._click(hwnd, select_pt or ROUTE_SELECT_BTN_PT, client_size):
             return "WAIT"
         if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
             self._last_battle_at = self._monotonic()
         self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [OCR/{btn_src}] "
             f"Route confirmed -> {chosen.node_type} (min_hp={min_hp}%)"
         )
         return f"Route confirm {chosen.node_type}"
@@ -912,6 +958,17 @@ class MazeRunner:
             try:
                 ui_payload = self.input_ctrl.get_ui()
                 self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
+                if (
+                    self._tick_ui_match.state == ScreenState.PROMO_POPUP
+                    and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
+                ):
+                    obs = ScreenObservation(
+                        state=ScreenState.PROMO_POPUP,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text="UI Modal",
+                    )
             except Exception:
                 self._tick_ui_match = None
         self.last_state = obs.state

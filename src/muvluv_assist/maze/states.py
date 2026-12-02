@@ -203,10 +203,16 @@ def classify_screen(
             header_text=promo_title or "PROMO",
         )
 
-    if "achievements unlocked" in read_text_cached(_ACHIEVEMENTS_TITLE_BOX).lower():
+    ach_title = read_text_cached(_ACHIEVEMENTS_TITLE_BOX).strip().lower()
+    if "achievements unlocked" in ach_title:
         return ScreenObservation(
             state=ScreenState.PROMO_POPUP,
             header_text="Achievements Unlocked",
+        )
+    if ach_title == "info":
+        return ScreenObservation(
+            state=ScreenState.PROMO_POPUP,
+            header_text="Info",
         )
 
     header = read_text_cached(HEADER_TITLE_BOX)

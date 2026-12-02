@@ -1683,3 +1683,112 @@ def test_ui_graph_resolution_and_area_zero_guard(tmp_path: Path, ocr_engine: Ocr
         assert "[OCR/UI]" in status_text
     finally:
         logger.close()
+
+
+def test_ui_graph_reward_modal_over_lobby_and_arrow_directions(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    modal_over_lobby_payload = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "Button Variant RightArrow",
+                "path": "AreaContainer/Area/RightArrowContainer/Button Variant RightArrow",
+                "text": "",
+                "x": 1827,
+                "y": 357,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant LeftArrow",
+                "path": "AreaContainer/Area/LeftArrowContainer/Button Variant LeftArrow",
+                "text": "",
+                "x": 988,
+                "y": 357,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant Preparation (1)",
+                "path": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+                "text": "Prepare",
+                "x": 1669,
+                "y": 835,
+                "interactable": True,
+            },
+            {
+                "name": "Ok Button Variant",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "OK",
+                "x": 960,
+                "y": 915,
+                "interactable": True,
+            },
+            {
+                "name": "DialogCloseButton",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton",
+                "text": "",
+                "x": 1397,
+                "y": 84,
+                "interactable": True,
+            },
+        ],
+    }
+
+    match = resolve_ui_graph(modal_over_lobby_payload, {"in_battle": False})
+    assert match.state == ScreenState.PROMO_POPUP
+    assert match.buttons["popup_close"] == (960, 915)
+    assert match.buttons["arrow_left"] == (988, 357)
+    assert match.buttons["arrow_right"] == (1827, 357)
+
+    lobby_only_payload = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": modal_over_lobby_payload["buttons"][:3],
+    }
+
+    class ModalThenLobbyInput(RecordingInput):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def get_state(self):
+            return {"ok": True, "maze": {"area": 0, "ore": 50}}
+
+        def get_ui(self):
+            self.calls += 1
+            return modal_over_lobby_payload if self.calls == 1 else lobby_only_payload
+
+    lobby_frame = _load_rgb_frame("frame_0007")  # Area 020
+    inp = ModalThenLobbyInput()
+    logger = AssistLogger(tmp_path / "modal_and_arrows")
+    try:
+        r = MazeRunner(
+            AppConfig(
+                start_area=StartAreaConfig(mode="fixed", target_area=19),
+                window=WindowConfig(screenshot_interval_sec=0.0),
+            ),
+            FakeWindowController([lobby_frame, lobby_frame]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = r.step_once()
+        assert res1 == "Promo -> OK"
+        assert inp.clicks[0][1] == (960, 915)
+
+        res2 = r.step_once()
+        assert res2 == "Start Area 020 -> 019 (<)"
+        assert inp.clicks[1][1] == (988, 357)
+
+        status_text = (tmp_path / "modal_and_arrows" / "status.log").read_text(
+            encoding="utf-8"
+        )
+        assert "[UI] Dismissed UI Modal -> clicked OK" in status_text
+        assert "[OCR/UI] Start Area 020 != target 019 -> clicking <" in status_text
+    finally:
+        logger.close()

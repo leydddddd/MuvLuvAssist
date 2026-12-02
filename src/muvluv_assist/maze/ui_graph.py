@@ -28,6 +28,7 @@ def resolve_ui_graph(
     btns = ui_payload.get("buttons") or []
     by_text: dict[str, tuple[int, int]] = {}
     mapped: dict[str, tuple[int, int]] = {}
+    has_modal = False
 
     for b in btns:
         if not isinstance(b, dict):
@@ -39,6 +40,9 @@ def resolve_ui_graph(
         txt = str(b.get("text") or "").strip().lower()
         name = str(b.get("name") or "").strip().lower()
         path = str(b.get("path") or "").strip().lower()
+
+        if "modalframe" in path or "rewardmodalwindow" in path or "dialogclosebutton" in name:
+            has_modal = True
 
         if txt and txt not in by_text:
             by_text[txt] = (x, y)
@@ -61,20 +65,31 @@ def resolve_ui_graph(
             mapped.setdefault("done", (x, y))
         elif txt == "next":
             mapped.setdefault("next", (x, y))
+        elif txt == "quest" or "questbutton" in name:
+            mapped.setdefault("quest_tab", (x, y))
         elif txt in ("close", "ok"):
             mapped.setdefault("popup_close", (x, y))
-        elif "arrow" in name or "prev" in name or "left" in name:
-            if "area" in path or "lobby" in path or "select" in path:
-                mapped.setdefault("arrow_left", (x, y))
-        elif "right" in name:
-            if "area" in path or "lobby" in path or "select" in path:
-                mapped.setdefault("arrow_right", (x, y))
+        elif "dialogclosebutton" in name:
+            mapped.setdefault("close_x", (x, y))
+        elif ("left" in name or "prev" in name) and (
+            "arrow" in name or "area" in path or "lobby" in path or "select" in path
+        ):
+            mapped.setdefault("arrow_left", (x, y))
+        elif "right" in name and (
+            "arrow" in name or "area" in path or "lobby" in path or "select" in path
+        ):
+            mapped.setdefault("arrow_right", (x, y))
+
+    if "popup_close" not in mapped and "close_x" in mapped:
+        mapped["popup_close"] = mapped["close_x"]
 
     in_battle = bool((state_payload or {}).get("in_battle", False))
     active_screen = str(ui_payload.get("active_screen") or "").lower()
 
     inferred_state: ScreenState | None = None
-    if "prepare" in mapped:
+    if has_modal and ("popup_close" in mapped or "close_x" in mapped):
+        inferred_state = ScreenState.PROMO_POPUP
+    elif "prepare" in mapped:
         inferred_state = ScreenState.LOBBY
     elif "explore" in mapped:
         inferred_state = ScreenState.QUEST_PREP
