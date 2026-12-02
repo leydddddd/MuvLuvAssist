@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "muvluv-assist"
-version = "2.2.0"
+version = "2.3.0"
 description = "Background-capable Maze Dive assistant for Muv-Luv Girls Garden X"
 requires-python = ">=3.14"
 dependencies = [
@@ -17,6 +17,8 @@ dependencies = [
     "rich",
     "PySide6",
     "mcp",
+    "msgpack",
+    "lz4",
     "pytest",
 ]
 

@@ -80,7 +80,7 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
             assert win.mascot_label is not None
 
-        for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Setting", "Maze Dive"):
+        for tab_name in ("Main", "Main Quest", "Simulation", "Exercises", "Event", "Setting", "Team Solver", "Maze Dive"):
             win.nav_buttons[tab_name].click()
             app.processEvents()
             assert win.nav_buttons[tab_name].isChecked()

@@ -7,4 +7,6 @@ PyYAML
 rich
 PySide6
 mcp
+msgpack
+lz4
 pytest

@@ -220,13 +220,38 @@ class StealthFollowInputController:
         self._last_click_time: float | None = None
         self._prepared_hwnd: int | None = None
 
-    def _wait_for_user_idle(self) -> None:
+    def _wait_for_user_idle(self) -> bool:
         is_active = getattr(self._api, "is_user_active", None)
         if is_active is None:
-            return
+            return True
         deadline = time.monotonic() + (self.idle_max_wait_ms / 1000.0)
-        while time.monotonic() < deadline and is_active(self.idle_defer_ms):
+        while is_active(self.idle_defer_ms):
+            if time.monotonic() >= deadline:
+                return False
             time.sleep(0.05)
+        return True
+
+    def _fallback_fg_flash(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        fallback = FgFlashInputController(
+            cooldown_sec=0.0,
+            mouse_down_ms=self.mouse_down_ms,
+            api=self._api,
+            canonical_size=self.canonical_size,
+            pre_click_settle_ms=self.pre_click_settle_ms,
+            post_click_settle_ms=self.post_click_settle_ms,
+            cloak=True,
+            idle_defer_ms=self.idle_defer_ms,
+            idle_max_wait_ms=self.idle_max_wait_ms,
+        )
+        ok = fallback.click_client(hwnd, canonical_xy, client_size)
+        if ok:
+            self._last_click_time = time.monotonic()
+        return ok
 
     def click_client(
         self,
@@ -234,7 +259,7 @@ class StealthFollowInputController:
         canonical_xy: tuple[int, int],
         client_size: tuple[int, int],
     ) -> bool:
-        """Move cloaked `hwnd` so `canonical_xy` lands under the stationary cursor, nudge, and click."""
+        """Move cloaked `hwnd` so `canonical_xy` lands under the stationary cursor, verify, and click."""
         now = time.monotonic()
         if _is_cooldown_active(self._last_click_time, self.cooldown_sec, now):
             return False
@@ -248,53 +273,59 @@ class StealthFollowInputController:
         client_xy = scale_client_point(canonical_xy, client_size, self.canonical_size)
         prev_fg = self._api.get_foreground()
         already_fg = prev_fg == hwnd
-        if not already_fg:
-            self._wait_for_user_idle()
+        if not already_fg and not self._wait_for_user_idle():
+            return False
 
         get_rect = getattr(self._api, "get_window_rect", None)
         move_win = getattr(self._api, "move_window", None)
         cloak_fn = getattr(self._api, "cloak_window", None)
         uncloak_fn = getattr(self._api, "uncloak_window", None)
         nudge_fn = getattr(self._api, "send_mouse_nudge", None)
-        clip_fn = getattr(self._api, "clip_cursor", None)
+        root_at_pt = getattr(self._api, "get_root_window_at_point", None)
 
         rest_pos: tuple[int, int] | None = None
         prev_exstyle: int | None = None
         cloaked = False
-        clipped = False
+        need_fallback = False
+        result = False
         try:
             if not already_fg and cloak_fn is not None:
                 prev_exstyle = cloak_fn(hwnd)
                 cloaked = True
 
+            cx, cy = self._api.get_cursor_pos()
             if not already_fg and get_rect is not None and move_win is not None:
                 w_left, w_top, _, _ = get_rect(hwnd)
                 rest_pos = (w_left, w_top)
                 c_origin_x, c_origin_y = self._api.client_to_screen(hwnd, (0, 0))
                 ox = c_origin_x - w_left
                 oy = c_origin_y - w_top
-                cx, cy = self._api.get_cursor_pos()
-                if clip_fn is not None:
-                    clip_fn((cx, cy, cx + 2, cy + 2))
-                    clipped = True
                 move_win(hwnd, cx - client_xy[0] - ox, cy - client_xy[1] - oy)
 
-            if not already_fg:
-                self._api.attach_set_foreground(hwnd)
-            if self.pre_click_settle_ms > 0:
-                time.sleep(self.pre_click_settle_ms / 1000.0)
-            if nudge_fn is not None:
-                nudge_fn(1, 0)
-                time.sleep(0.018)
-            self._api.send_left_click(self.mouse_down_ms)
-            if self.post_click_settle_ms > 0:
-                time.sleep(self.post_click_settle_ms / 1000.0)
-            self._last_click_time = time.monotonic()
-            return True
+                landed_x, landed_y = self._api.client_to_screen(hwnd, client_xy)
+                if abs(landed_x - cx) > 2 or abs(landed_y - cy) > 2:
+                    need_fallback = True
+            if not need_fallback:
+                if not already_fg:
+                    self._api.attach_set_foreground(hwnd)
+                if self.pre_click_settle_ms > 0:
+                    time.sleep(self.pre_click_settle_ms / 1000.0)
+
+                cur_x, cur_y = self._api.get_cursor_pos()
+                if abs(cur_x - cx) <= 2 and abs(cur_y - cy) <= 2:
+                    if root_at_pt is not None and root_at_pt(cur_x, cur_y) != hwnd:
+                        need_fallback = True
+                    else:
+                        if nudge_fn is not None:
+                            nudge_fn(1, 0)
+                            time.sleep(0.018)
+                        self._api.send_left_click(self.mouse_down_ms)
+                        if self.post_click_settle_ms > 0:
+                            time.sleep(self.post_click_settle_ms / 1000.0)
+                        self._last_click_time = time.monotonic()
+                        result = True
         finally:
             try:
-                if clipped and clip_fn is not None:
-                    clip_fn(None)
                 if prev_fg and not already_fg:
                     self._api.restore_foreground(prev_fg)
             finally:
@@ -302,6 +333,9 @@ class StealthFollowInputController:
                     move_win(hwnd, rest_pos[0], rest_pos[1])
                 if cloaked and uncloak_fn is not None:
                     uncloak_fn(hwnd, prev_exstyle)
+        if need_fallback:
+            return self._fallback_fg_flash(hwnd, canonical_xy, client_size)
+        return result
 
 
 class DirectBridgeInputController:

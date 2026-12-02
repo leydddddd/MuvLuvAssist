@@ -365,3 +365,121 @@ def test_direct_bridge_input_controller_posts_scaled_click_and_handles_errors(mo
     monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
     with pytest.raises(RuntimeError, match="Direct Bridge unreachable"):
         ctrl.click_client(101, (960, 506), (1280, 675))
+
+
+def test_stealth_follow_aborts_on_cursor_drift_and_cleans_up(monkeypatch):
+    from muvluv_assist.win32.input import StealthFollowInputController
+
+    calls = []
+    cursors = [(500, 500), (510, 500)]
+
+    class DriftApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return cursors.pop(0) if cursors else (510, 500)
+
+        def get_window_rect(self, hwnd):
+            return (0, 0, 1920, 1013)
+
+        def client_to_screen(self, hwnd, xy):
+            if xy == (0, 0):
+                return (0, 0)
+            return (500, 500)
+
+        def move_window(self, hwnd, x, y):
+            calls.append(("move", x, y))
+
+        def cloak_window(self, hwnd):
+            calls.append(("cloak", hwnd))
+            return 0
+
+        def uncloak_window(self, hwnd, prev):
+            calls.append(("uncloak", hwnd))
+
+        def attach_set_foreground(self, hwnd):
+            calls.append(("fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            calls.append(("restore_fg", hwnd))
+
+        def get_root_window_at_point(self, x, y):
+            return 101
+
+        def send_left_click(self, down_ms):
+            calls.append(("click", down_ms))
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ctrl = StealthFollowInputController(cooldown_sec=0.0, mouse_down_ms=18, api=DriftApi())
+    assert ctrl.click_client(101, (960, 506), (1920, 1013)) is False
+    assert ("click", 18) not in calls
+    assert ("restore_fg", 202) in calls
+    assert ("move", 0, 0) in calls
+    assert ("uncloak", 101) in calls
+
+
+def test_stealth_follow_falls_back_when_clamped_or_occluded(monkeypatch):
+    from muvluv_assist.win32.input import StealthFollowInputController
+
+    calls = []
+
+    class ClampedApi:
+        def get_foreground(self):
+            return 202
+
+        def get_cursor_pos(self):
+            return (500, 500)
+
+        def set_cursor_pos(self, xy):
+            calls.append(("set_cursor", xy))
+
+        def get_window_rect(self, hwnd):
+            return (0, 0, 1920, 1013)
+
+        def client_to_screen(self, hwnd, xy):
+            if xy == (0, 0):
+                return (0, 0)
+            return (400, 500)  # 100px off -> clamped
+
+        def move_window(self, hwnd, x, y):
+            calls.append(("move", x, y))
+
+        def cloak_window(self, hwnd):
+            calls.append(("cloak", hwnd))
+            return 0
+
+        def uncloak_window(self, hwnd, prev):
+            calls.append(("uncloak", hwnd))
+
+        def attach_set_foreground(self, hwnd):
+            calls.append(("fg", hwnd))
+
+        def restore_foreground(self, hwnd):
+            calls.append(("restore_fg", hwnd))
+
+        def send_left_click(self, down_ms):
+            calls.append(("click", down_ms))
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ctrl = StealthFollowInputController(cooldown_sec=0.0, mouse_down_ms=18, api=ClampedApi())
+    assert ctrl.click_client(101, (960, 506), (1920, 1013)) is True
+    assert ("move", 0, 0) in calls
+    assert ("uncloak", 101) in calls
+    assert ("click", 18) in calls
+
+    # Occluded by another root HWND -> also falls back cleanly
+    calls.clear()
+
+    class OccludedApi(ClampedApi):
+        def client_to_screen(self, hwnd, xy):
+            return (0, 0) if xy == (0, 0) else (500, 500)
+
+        def get_root_window_at_point(self, x, y):
+            return 999  # different HWND
+
+    ctrl2 = StealthFollowInputController(cooldown_sec=0.0, mouse_down_ms=18, api=OccludedApi())
+    assert ctrl2.click_client(101, (960, 506), (1920, 1013)) is True
+    assert ("move", 0, 0) in calls
+    assert ("uncloak", 101) in calls
+    assert ("click", 18) in calls

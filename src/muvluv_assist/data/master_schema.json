@@ -1,0 +1,510 @@
+{
+  "union_map": {
+    "41": "CharacterBaseMaster",
+    "53": "CharacterMaster",
+    "54": "CharacterRarityStatusMaster",
+    "56": "CharacterSkillMaster",
+    "57": "CharacterStatusLerpAmountMaster",
+    "66": "SkillMaster",
+    "71": "QuestMaster",
+    "73": "LocationNodeMaster",
+    "77": "EnemyMaster",
+    "78": "EnemySkillMaster",
+    "79": "EnemyPartyMaster",
+    "83": "SimulationMaster",
+    "134": "PartyBonusMaster",
+    "135": "PartyBonusDetailMaster",
+    "136": "PartyBonusPatternMaster",
+    "137": "PartyBonusEffectMaster",
+    "173": "MazeRelicMaster",
+    "194": "MazeLevelMaster"
+  },
+  "schemas": {
+    "CharacterBaseMaster": {
+      "0": "Id",
+      "1": "Name",
+      "2": "NameRuby",
+      "3": "Order",
+      "4": "CharacterTeamMasterId",
+      "5": "CharacterSchoolMasterId",
+      "6": "Hobby",
+      "7": "Description",
+      "8": "BirthdayMonth",
+      "9": "BirthdayDay",
+      "10": "BackgroundAssetId",
+      "11": "BirthPlace",
+      "12": "Favorite",
+      "13": "Height",
+      "14": "DisplayType",
+      "15": "IsReleased"
+    },
+    "CharacterMaster": {
+      "0": "Id",
+      "1": "CharacterBaseMasterId",
+      "2": "IsDefaultCharacter",
+      "3": "Name",
+      "4": "Order",
+      "5": "DefaultRarity",
+      "6": "Type",
+      "7": "Attribute",
+      "8": "AssetId",
+      "9": "CustomStandAssetId",
+      "10": "OpetatingSystemMasterId",
+      "11": "ActionPoint",
+      "12": "PassivePoint",
+      "13": "HpGrade",
+      "14": "AttackGrade",
+      "15": "DefenseGrade",
+      "16": "SpeedGrade",
+      "17": "CriticalRateGrade",
+      "18": "MinHp",
+      "19": "MaxHp",
+      "20": "MinAttack",
+      "21": "MaxAttack",
+      "22": "MinDefense",
+      "23": "MaxDefense",
+      "24": "MinSpeed",
+      "25": "MaxSpeed",
+      "26": "MinCriticalRate",
+      "27": "MaxCriticalRate",
+      "28": "BonusHpPerLevel",
+      "29": "BonusAttackPerLevel",
+      "30": "BonusDefensePerLevel",
+      "31": "BonusSpeedPerLevel",
+      "32": "BonusCriticalRatePerLevel",
+      "33": "ModelAssetId",
+      "35": "MinCombatPower",
+      "36": "MaxCombatPower",
+      "37": "PositionType",
+      "38": "RoleType",
+      "39": "GachaBackgroundAssetId",
+      "40": "IsReleased",
+      "41": "SecondaryAttribute"
+    },
+    "CharacterRarityStatusMaster": {
+      "0": "Id",
+      "1": "CharacterMasterId",
+      "2": "Rarity",
+      "3": "AdditionalActionPoint",
+      "4": "AdditionalPassivePoint",
+      "5": "AdditionalHp",
+      "6": "AdditionalAttack",
+      "7": "AdditionalDefence",
+      "8": "AdditionalSpeed",
+      "9": "AdditionalCriticalRate"
+    },
+    "CharacterSkillMaster": {
+      "0": "Id",
+      "1": "CharacterMasterId",
+      "2": "SkillMasterId"
+    },
+    "CharacterStatusLerpAmountMaster": {
+      "0": "Id",
+      "1": "Level",
+      "2": "Amount"
+    },
+    "EnemyMaster": {
+      "0": "Id",
+      "1": "Name",
+      "2": "Rarity",
+      "3": "Type",
+      "4": "EnemyFlags",
+      "5": "CharacterTeamMasterId",
+      "6": "CharacterSchoolMasterId",
+      "7": "Attribute",
+      "8": "OperatingSystemMasterId",
+      "9": "OperatingSystemLevel",
+      "10": "HpGrade",
+      "11": "AttackGrade",
+      "12": "DefenseGrade",
+      "13": "SpeedGrade",
+      "14": "CriticalRateGrade",
+      "15": "ActionPoint",
+      "16": "PassivePoint",
+      "17": "Hp",
+      "18": "HpPerLevel",
+      "19": "Attack",
+      "20": "AttackPerLevel",
+      "21": "Defense",
+      "22": "DefensePerLevel",
+      "23": "Speed",
+      "24": "SpeedPerLevel",
+      "25": "CriticalRate",
+      "26": "AssetId",
+      "27": "ModelAssetId",
+      "28": "CombatPower",
+      "29": "DesignType",
+      "30": "RoleType",
+      "31": "ConfigurationJson",
+      "32": "CombatPowerPerLevel",
+      "33": "Stages",
+      "34": "SecondaryAttribute"
+    },
+    "EnemyPartyMaster": {
+      "0": "Id",
+      "1": "CombatPower",
+      "2": "Enemy1MasterId",
+      "3": "Enemy1Level",
+      "4": "Enemy2MasterId",
+      "5": "Enemy2Level",
+      "6": "Enemy3MasterId",
+      "7": "Enemy3Level",
+      "8": "Enemy4MasterId",
+      "9": "Enemy4Level",
+      "10": "Enemy5MasterId",
+      "11": "Enemy5Level",
+      "12": "Enemy6MasterId",
+      "13": "Enemy6Level",
+      "14": "Memory1MasterId",
+      "15": "Memory2MasterId",
+      "16": "Memory3MasterId",
+      "17": "Memory4MasterId",
+      "18": "Memory5MasterId",
+      "19": "Memory6MasterId"
+    },
+    "EnemySkillMaster": {
+      "0": "Id",
+      "1": "EnemyMasterId",
+      "2": "SkillMasterId",
+      "3": "Level"
+    },
+    "LocationNodeMaster": {
+      "0": "Id",
+      "1": "LocationMasterId",
+      "2": "Order",
+      "3": "Sequence",
+      "4": "ChangeStageAssetId",
+      "5": "PreviousNodeId",
+      "6": "Name",
+      "7": "RouteName",
+      "8": "ChapterMasterId",
+      "9": "QuestMasterId",
+      "10": "EpisodeMasterId",
+      "11": "SnsTimelineMasterId",
+      "12": "OpenDate",
+      "13": "UnlockDate",
+      "14": "CloseDate",
+      "22": "RequiredUnlockPoint",
+      "15": "IsOverrideNode",
+      "23": "BackgroundAssetType",
+      "24": "BackgroundAssetId",
+      "16": "AssetId",
+      "17": "CharaStand1AssetId",
+      "18": "CharaStand2AssetId",
+      "19": "CharaStand3AssetId",
+      "20": "CharaStand4AssetId",
+      "21": "CharaStand5AssetId",
+      "25": "DecayRate",
+      "26": "MazeMasterId",
+      "27": "MazeLevelNumber"
+    },
+    "MazeLevelMaster": {
+      "0": "Id",
+      "1": "MazeMasterId",
+      "2": "LevelNumber",
+      "3": "EquipmentMaxLevel",
+      "4": "RewardPackageId",
+      "5": "TrialPartyMasterId"
+    },
+    "MazeRelicMaster": {
+      "0": "Id",
+      "1": "Names",
+      "2": "Descriptions",
+      "3": "AssetIds",
+      "4": "Rarity",
+      "5": "MaxRarity"
+    },
+    "PartyBonusDetailMaster": {
+      "0": "Id",
+      "1": "PartyBonusMasterId",
+      "2": "Priority",
+      "3": "Description",
+      "4": "EffectText",
+      "5": "AssetId"
+    },
+    "PartyBonusEffectMaster": {
+      "0": "Id",
+      "1": "PartyBonusDetailMasterId",
+      "2": "ValueType",
+      "3": "Value"
+    },
+    "PartyBonusMaster": {
+      "0": "Id",
+      "1": "Type"
+    },
+    "PartyBonusPatternMaster": {
+      "0": "Id",
+      "1": "PartyBonusDetailMasterId",
+      "2": "AttributeOverlap",
+      "3": "TeamOverlap",
+      "4": "CleverOverlap"
+    },
+    "QuestMaster": {
+      "0": "Id",
+      "1": "Name",
+      "2": "EnemyPartyMasterId",
+      "3": "AutoBattleAllowed",
+      "4": "AutoBattleDurationMinutes",
+      "5": "IsRepeatAllowed",
+      "6": "MaxTurn",
+      "13": "TrialPartyMasterId",
+      "7": "FieldMapType",
+      "8": "FirstClearRewardPackageMasterId",
+      "9": "RepeatableMRewardPackageId",
+      "11": "VictoryCondition",
+      "12": "TargetEnemyPosition"
+    },
+    "SimulationMaster": {
+      "0": "Id",
+      "1": "LocationMasterId",
+      "2": "Name",
+      "3": "Attribute",
+      "4": "IntroductionEpisodeMasterId"
+    },
+    "SkillMaster": {
+      "0": "Id",
+      "1": "Name",
+      "2": "Type",
+      "3": "Kind",
+      "4": "AdditionalKinds",
+      "5": "ResourceCost",
+      "6": "CoolTime",
+      "7": "Features",
+      "8": "DefaultMaxLevel",
+      "9": "CoolTimeUpdateTiming",
+      "10": "DescriptionTemplates",
+      "11": "TemplateTags",
+      "12": "SkillLevelPatternMasterId",
+      "13": "DisplaySkillPowerTagName",
+      "14": "DisplayAttacksCountTagName",
+      "15": "DisplayTargetType",
+      "16": "DisplayTargetRange",
+      "17": "DisplayTargetPriority",
+      "18": "DisplaySkillEffects",
+      "19": "DisplaySkillRangeTargets",
+      "20": "DisplaySkillTypeTargets",
+      "21": "DisplaySkillAttributeTargets",
+      "22": "DisplaySkillRoleTargets",
+      "23": "DisplaySkillOtherTargets"
+    }
+  },
+  "enums": {
+    "PartyBonusWindowController": {
+      "is_flags": false,
+      "values": {
+        "Maze": 0
+      }
+    },
+    "CharacterRarities": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "R": 1,
+        "RPlus": 2,
+        "Sr": 3,
+        "SrPlus": 4,
+        "Ssr": 5,
+        "SsrPlus": 6,
+        "Ur": 7,
+        "UrPlus": 8,
+        "Lr": 9,
+        "LrPlus1": 10,
+        "LrPlus2": 11,
+        "LrPlus3": 12,
+        "LrPlus4": 13,
+        "LrPlus5": 14
+      }
+    },
+    "CharacterAttributes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "Aggressive": 1,
+        "Smart": 2,
+        "Shy": 3,
+        "Cute": 4,
+        "Comical": 5,
+        "Clever": 6
+      }
+    },
+    "CharacterTypes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "Physical": 1,
+        "Energy": 2,
+        "Agility": 3
+      }
+    },
+    "SkillTypes": {
+      "is_flags": false,
+      "values": {
+        "Active": 1,
+        "Passive": 2,
+        "Extra": 3
+      }
+    },
+    "SkillKinds": {
+      "is_flags": false,
+      "values": {
+        "Attack": 1,
+        "Support": 2,
+        "Interference": 3,
+        "Recovery": 4
+      }
+    },
+    "DisplayTargetTypes": {
+      "is_flags": false,
+      "values": {
+        "Self": 1,
+        "SelfAndFriends": 2,
+        "Enemies": 3,
+        "Friends": 4,
+        "SelfAndFriendsAndEnemies": 5
+      }
+    },
+    "DisplayTargetRanges": {
+      "is_flags": false,
+      "values": {
+        "OnePawn": 1,
+        "TwoPawns": 2,
+        "ThreePawns": 3,
+        "FourPawns": 4,
+        "AllPawns": 5,
+        "Line": 6,
+        "Column": 7
+      }
+    },
+    "DisplayTargetPriorities": {
+      "is_flags": false,
+      "values": {
+        "FrontLine": 1,
+        "BackLine": 2,
+        "LeftColumn": 3,
+        "CenterColumn": 4,
+        "RightColumn": 5
+      }
+    },
+    "DisplaySkillEffects": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "Heal": 1,
+        "StatusMaxHp": 2,
+        "StatusAttack": 4,
+        "StatusDefense": 8,
+        "StatusSpeed": 16,
+        "StatusCriticalChance": 32,
+        "CriticalBonusModification": 64,
+        "ReceivedDamage": 128,
+        "DealtDamage": 256,
+        "ReceivedHealing": 512,
+        "Other": 1024
+      }
+    },
+    "DisplaySkillRangeTargets": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "OnePawn": 1,
+        "AllPawns": 2,
+        "FrontLine": 4,
+        "BackLine": 8,
+        "RightColumn": 16,
+        "LeftColumn": 32,
+        "CenterColumn": 64
+      }
+    },
+    "DisplaySkillTypeTargets": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "Physical": 1,
+        "Energy": 2,
+        "Agility": 4
+      }
+    },
+    "DisplaySkillAttributeTargets": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "Aggressive": 1,
+        "Smart": 2,
+        "Shy": 4,
+        "Cute": 8,
+        "Comical": 16,
+        "Clever": 32
+      }
+    },
+    "DisplaySkillRoleTargets": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "PhysicalAttacker": 1,
+        "IntelligenceAttacker": 2,
+        "Tank": 4,
+        "Support": 8,
+        "Control": 16
+      }
+    },
+    "DisplaySkillOtherTargets": {
+      "is_flags": true,
+      "values": {
+        "None": 0,
+        "BaseCharacter": 1,
+        "Team": 2
+      }
+    },
+    "EnemyFlags": {
+      "is_flags": true,
+      "values": {
+        "Normal": 0,
+        "Boss": 1,
+        "Unbeatable": 2,
+        "HpCarryOver": 4,
+        "Huge": 8
+      }
+    },
+    "PartyBonusTypes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "AttributeOrTeam": 1,
+        "Clever": 2
+      }
+    },
+    "PartyBonusValueTypes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "HpMultiplier": 1,
+        "AttackMultiplier": 2,
+        "DefenseMultiplier": 3,
+        "AdditionalAp": 4,
+        "AdditionalPp": 5,
+        "CriticalDamageMultiplier": 6,
+        "DamageMultiplier": 7
+      }
+    },
+    "CharacterPositionTypes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "Front": 1,
+        "Back": 2,
+        "FrontBack": 3
+      }
+    },
+    "CharacterRoleTypes": {
+      "is_flags": false,
+      "values": {
+        "Unknown": 0,
+        "PhysicalAttacker": 1,
+        "IntelligenceAttacker": 2,
+        "Tank": 3,
+        "Support": 4,
+        "Control": 5
+      }
+    }
+  }
+}

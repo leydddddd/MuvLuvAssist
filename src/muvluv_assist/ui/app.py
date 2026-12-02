@@ -65,6 +65,7 @@ _NAV_TABS: tuple[str, ...] = (
     "Exercises",
     "Event",
     "Setting",
+    "Team Solver",
 )
 
 _ROUTE_LABELS: dict[str, str] = {
@@ -993,6 +994,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_setting_page())
+        self.stack.addWidget(self._build_team_solver_page())
         layout.addWidget(self.stack)
 
         maze_idx = _NAV_TABS.index("Maze Dive")
@@ -1254,6 +1256,242 @@ class MainWindow(QMainWindow):
         layout.addWidget(cfg_box)
         layout.addStretch(1)
         return page
+
+    def _build_team_solver_page(self) -> QScrollArea:
+        from muvluv_assist.data.master_db import load_master_db
+        from muvluv_assist.solver.roster import RosterEntry, character_display_name, load_roster
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        content = QWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(10)
+
+        self._solver_db = None
+        self._solver_roster: dict[int, RosterEntry] = {}
+        self._solver_roster_path = self.config_path.parent / "roster.yaml"
+        self._solver_rows: list[tuple[int, int, str, QWidget, QCheckBox, QSpinBox, _NoWheelComboBox]] = []
+
+        self.solver_status_lbl = QLabel("", content)
+        self.solver_status_lbl.setWordWrap(True)
+        self.solver_status_lbl.setStyleSheet("color: #354759; font-size: 11px;")
+        layout.addWidget(self.solver_status_lbl)
+
+        try:
+            self._solver_db = load_master_db(out_cache_path=self.log_dir / "master_cache" / "master_db.json")
+            self._solver_roster = load_roster(self._solver_roster_path, self._solver_db)
+            self.solver_status_lbl.setText(
+                f"MasterDB loaded ({len(self._solver_db.tables.get('CharacterMaster', []))} units)."
+            )
+        except Exception as exc:
+            self.solver_status_lbl.setText(f"Offline MasterDB unavailable: {exc}")
+
+        # --- My Roster ---
+        roster_box = QGroupBox("My Roster", content)
+        r_layout = QVBoxLayout(roster_box)
+        filter_row = QHBoxLayout()
+        self.solver_search_input = QLineEdit(roster_box)
+        self.solver_search_input.setPlaceholderText("Search unit...")
+        self.solver_search_input.textChanged.connect(self._filter_solver_roster)
+        self.solver_attr_filter = _NoWheelComboBox(roster_box)
+        for attr_id, attr_name in ((0, "All"), (1, "Aggressive"), (2, "Smart"), (3, "Shy"), (4, "Cute"), (5, "Comical"), (6, "Clever")):
+            self.solver_attr_filter.addItem(attr_name, attr_id)
+        self.solver_attr_filter.currentIndexChanged.connect(self._filter_solver_roster)
+        filter_row.addWidget(self.solver_search_input, 1)
+        filter_row.addWidget(self.solver_attr_filter)
+        r_layout.addLayout(filter_row)
+
+        helper_row = QHBoxLayout()
+        self.solver_bulk_lv_spin = QSpinBox(roster_box)
+        self.solver_bulk_lv_spin.setRange(1, 300)
+        self.solver_bulk_lv_spin.setValue(100)
+        self.solver_bulk_lv_btn = QPushButton("Set Owned Level", roster_box)
+        self.solver_bulk_lv_btn.clicked.connect(self._apply_bulk_owned_level)
+        self.solver_save_roster_btn = QPushButton("Save Roster", roster_box)
+        self.solver_save_roster_btn.clicked.connect(self._save_solver_roster)
+        helper_row.addWidget(self.solver_bulk_lv_spin)
+        helper_row.addWidget(self.solver_bulk_lv_btn)
+        helper_row.addStretch(1)
+        helper_row.addWidget(self.solver_save_roster_btn)
+        r_layout.addLayout(helper_row)
+
+        roster_scroll = QScrollArea(roster_box)
+        roster_scroll.setWidgetResizable(True)
+        roster_scroll.setMinimumHeight(170)
+        roster_inner = QWidget(roster_scroll)
+        roster_list_layout = QVBoxLayout(roster_inner)
+        roster_list_layout.setContentsMargins(2, 2, 2, 2)
+        roster_list_layout.setSpacing(3)
+
+        if self._solver_db is not None:
+            base_by_id = self._solver_db.by_id("CharacterBaseMaster")
+            rarities = self._solver_db.enums.get("CharacterRarities", {}).get("values", {"R": 1, "SR": 3, "SSR": 5, "UR": 7, "LR": 9})
+            for crow in self._solver_db.tables.get("CharacterMaster", []):
+                cid = int(crow["Id"])
+                attr = int(crow.get("Attribute") or 0)
+                disp = character_display_name(crow, base_by_id)
+                entry = self._solver_roster.get(cid, RosterEntry(character_id=cid))
+
+                row_w = QWidget(roster_inner)
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(2, 1, 2, 1)
+                chk = QCheckBox(disp, row_w)
+                chk.setChecked(entry.owned)
+                lv_spin = QSpinBox(row_w)
+                lv_spin.setRange(1, 300)
+                lv_spin.setValue(entry.level)
+                rar_cb = _NoWheelComboBox(row_w)
+                for rname, rval in rarities.items():
+                    if int(rval) > 0:
+                        rar_cb.addItem(str(rname), int(rval))
+                ridx = rar_cb.findData(entry.rarity)
+                rar_cb.setCurrentIndex(max(0, ridx))
+                row_l.addWidget(chk, 1)
+                row_l.addWidget(QLabel("Lv", row_w))
+                row_l.addWidget(lv_spin)
+                row_l.addWidget(rar_cb)
+                roster_list_layout.addWidget(row_w)
+                self._solver_rows.append((cid, attr, disp.lower(), row_w, chk, lv_spin, rar_cb))
+        roster_list_layout.addStretch(1)
+        roster_scroll.setWidget(roster_inner)
+        r_layout.addWidget(roster_scroll)
+        layout.addWidget(roster_box)
+
+        # --- Target Stage ---
+        stage_box = QGroupBox("Target Stage", content)
+        s_layout = QVBoxLayout(stage_box)
+        s_row = QHBoxLayout()
+        self.solver_tower_combo = _NoWheelComboBox(stage_box)
+        for attr_id, attr_name in ((0, "All Simulation"), (1, "Aggressive"), (2, "Smart"), (3, "Shy"), (4, "Cute"), (5, "Comical"), (6, "Clever")):
+            self.solver_tower_combo.addItem(attr_name, attr_id)
+        self.solver_stage_spin = QSpinBox(stage_box)
+        self.solver_stage_spin.setRange(1, 500)
+        self.solver_stage_spin.setValue(1)
+        self.solver_inspect_btn = QPushButton("Inspect Stage", stage_box)
+        self.solver_inspect_btn.clicked.connect(self._inspect_solver_stage)
+        s_row.addWidget(self.solver_tower_combo, 1)
+        s_row.addWidget(QLabel("Stage #:", stage_box))
+        s_row.addWidget(self.solver_stage_spin)
+        s_row.addWidget(self.solver_inspect_btn)
+        s_layout.addLayout(s_row)
+        self.solver_stage_summary = QLabel("Select a stage and click Inspect Stage.", stage_box)
+        self.solver_stage_summary.setWordWrap(True)
+        s_layout.addWidget(self.solver_stage_summary)
+        layout.addWidget(stage_box)
+
+        # --- Solver ---
+        solve_box = QGroupBox("Counter-Team Solver", content)
+        sv_layout = QVBoxLayout(solve_box)
+        ctrl_row = QHBoxLayout()
+        self.solver_owned_only_check = QCheckBox("Owned Only", solve_box)
+        self.solver_owned_only_check.setChecked(True)
+        self.solver_solve_btn = QPushButton("Solve Best Team", solve_box)
+        self.solver_solve_btn.clicked.connect(self._run_team_solver)
+        ctrl_row.addWidget(self.solver_owned_only_check)
+        ctrl_row.addStretch(1)
+        ctrl_row.addWidget(self.solver_solve_btn)
+        sv_layout.addLayout(ctrl_row)
+
+        self.solver_results_lbl = QLabel("", solve_box)
+        self.solver_results_lbl.setWordWrap(True)
+        sv_layout.addWidget(self.solver_results_lbl)
+        layout.addWidget(solve_box)
+
+        layout.addStretch(1)
+        scroll.setWidget(content)
+        return scroll
+
+    def _filter_solver_roster(self) -> None:
+        q = self.solver_search_input.text().strip().lower()
+        attr_filter = int(self.solver_attr_filter.currentData() or 0)
+        for _cid, attr, disp_lower, row_w, _chk, _lv, _rar in self._solver_rows:
+            match_q = not q or q in disp_lower
+            match_a = attr_filter == 0 or attr == attr_filter
+            row_w.setVisible(match_q and match_a)
+
+    def _apply_bulk_owned_level(self) -> None:
+        lv = int(self.solver_bulk_lv_spin.value())
+        for _cid, _attr, _disp, _w, chk, lv_spin, _rar in self._solver_rows:
+            if chk.isChecked():
+                lv_spin.setValue(lv)
+
+    def _sync_solver_roster_from_ui(self) -> None:
+        from muvluv_assist.solver.roster import RosterEntry
+
+        for cid, _attr, _disp, _w, chk, lv_spin, rar_cb in self._solver_rows:
+            self._solver_roster[cid] = RosterEntry(
+                character_id=cid,
+                owned=chk.isChecked(),
+                level=int(lv_spin.value()),
+                rarity=int(rar_cb.currentData() or 1),
+            )
+
+    def _save_solver_roster(self) -> None:
+        from muvluv_assist.solver.roster import save_roster
+
+        self._sync_solver_roster_from_ui()
+        save_roster(self._solver_roster, self._solver_roster_path)
+        self.append_log(f"[INFO] Saved roster to {self._solver_roster_path}")
+
+    def _inspect_solver_stage(self) -> None:
+        from muvluv_assist.solver.analyzer import analyze_simulation_stage
+
+        if self._solver_db is None:
+            self.solver_stage_summary.setText("MasterDB not loaded.")
+            return
+        try:
+            tower_attr = int(self.solver_tower_combo.currentData() or 0)
+            stage_num = int(self.solver_stage_spin.value())
+            report = analyze_simulation_stage(self._solver_db, tower_attr or None, stage_num)
+            lines = [f"{report.stage_label} (Avg SPD: {report.avg_enemy_spd:.0f})"]
+            for idx, s in enumerate(report.slots):
+                pos = "Front" if idx < 3 else "Back"
+                if s is None:
+                    lines.append(f"  {pos} {(idx % 3) + 1}: [Empty]")
+                else:
+                    boss_tag = " [BOSS]" if s.is_boss else ""
+                    threats = f" | {', '.join(s.threat_tags)}" if s.threat_tags else ""
+                    lines.append(f"  {pos} {(idx % 3) + 1}: {s.name} ({s.attribute_name}/{s.role_name}){boss_tag}{threats}")
+            self.solver_stage_summary.setText("\n".join(lines))
+        except Exception as exc:
+            self.solver_stage_summary.setText(f"Stage lookup failed: {exc}")
+
+    def _run_team_solver(self) -> None:
+        from muvluv_assist.solver.analyzer import analyze_simulation_stage
+        from muvluv_assist.solver.matcher import recommend_teams
+
+        if self._solver_db is None:
+            self.solver_results_lbl.setText("MasterDB not loaded.")
+            return
+        self._sync_solver_roster_from_ui()
+        try:
+            tower_attr = int(self.solver_tower_combo.currentData() or 0)
+            stage_num = int(self.solver_stage_spin.value())
+            report = analyze_simulation_stage(self._solver_db, tower_attr or None, stage_num)
+            recs = recommend_teams(
+                self._solver_db,
+                self._solver_roster,
+                report,
+                include_unowned=not self.solver_owned_only_check.isChecked(),
+                top_k=3,
+            )
+            blocks: list[str] = []
+            for rank, rec in enumerate(recs, start=1):
+                bonuses = ", ".join(rec.party_bonuses) if rec.party_bonuses else "None"
+                front = [rec.slots[i].name if rec.slots[i] else "-" for i in range(3)]
+                back = [rec.slots[i].name if rec.slots[i] else "-" for i in range(3, 6)]
+                warn = f"\n  Warning: {' '.join(rec.warnings)}" if rec.warnings else ""
+                blocks.append(
+                    f"#{rank} (Score {rec.score}) | {rec.counters_summary} | Bonuses: {bonuses}\n"
+                    f"  Front: {' | '.join(front)}\n"
+                    f"  Back : {' | '.join(back)}{warn}"
+                )
+            self.solver_results_lbl.setText("\n\n".join(blocks))
+        except Exception as exc:
+            self.solver_results_lbl.setText(f"Solver failed: {exc}")
 
     def _build_maze_dive_page(self) -> QScrollArea:
         scroll = QScrollArea(self)

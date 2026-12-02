@@ -737,6 +737,16 @@ class CtypesWin32Api:
         r = wintypes.RECT(int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
         self._user32.ClipCursor(ctypes.byref(r))
 
+    def get_root_window_at_point(self, x: int, y: int) -> int:
+        """Return the root HWND at screen `(x, y)` via `WindowFromPoint` + `GetAncestor(GA_ROOT)`."""
+        ga_root = 2
+        pt = wintypes.POINT(int(x), int(y))
+        hit_hwnd = int(self._user32.WindowFromPoint(pt) or 0)
+        if not hit_hwnd:
+            return 0
+        root_hwnd = int(self._user32.GetAncestor(hit_hwnd, ga_root) or 0)
+        return root_hwnd or hit_hwnd
+
 
 class GameWindowController:
     """Manages target game window discovery, startup wake/send-back, and capture."""
