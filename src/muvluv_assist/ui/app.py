@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDoubleSpinBox,
     QFrame,
     QGridLayout,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from muvluv_assist import __version__
 from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
@@ -190,6 +192,7 @@ _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
 
 _UI_DIR = Path(__file__).resolve().parent
 _CHEVRON_SVG = (_UI_DIR / "chevron_down.svg").as_posix()
+_CHEVRON_UP_SVG = (_UI_DIR / "chevron_up.svg").as_posix()
 _CHECK_SVG = (_UI_DIR / "check.svg").as_posix()
 
 _APP_QSS = f"""
@@ -273,8 +276,12 @@ QCheckBox::indicator:checked {{
     image: url("{_CHECK_SVG}");
 }}
 QRadioButton::indicator:checked {{
-    background-color: #06b6d4;
-    border: 3px solid #eef9fc;
+    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #06b6d4, stop:0.52 #06b6d4, stop:0.58 #eef9fc, stop:1 #eef9fc);
+    border: 1px solid #06b6d4;
+    border-radius: 8px;
+}}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    background: transparent;
 }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: #eaf7fb;
@@ -287,13 +294,23 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid #06b6d4;
 }}
 QSpinBox, QDoubleSpinBox {{
-    padding-right: 22px;
+    padding: 4px 24px 4px 8px;
 }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     width: 18px;
     border-left: 1px solid rgba(120, 184, 224, 130);
     background-color: rgba(6, 182, 212, 22);
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url("{_CHEVRON_UP_SVG}");
+    width: 8px;
+    height: 8px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url("{_CHEVRON_SVG}");
+    width: 8px;
+    height: 8px;
 }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
@@ -907,7 +924,7 @@ class MainWindow(QMainWindow):
         else:
             self.cfg = AppConfig()
 
-        self.setWindowTitle("Muv-LuvAssist v2.2.0")
+        self.setWindowTitle(f"Muv-LuvAssist v{__version__}")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(980, 560)
@@ -999,7 +1016,7 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 8, 10, 8)
 
-        title = QLabel("▼   Muv-LuvAssist  |  v2.2.0  |  01 December 2026", bar)
+        title = QLabel(f"▼   Muv-LuvAssist  |  v{__version__}", bar)
         title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
         layout.addWidget(title)
         layout.addStretch(1)
@@ -1467,6 +1484,7 @@ class MainWindow(QMainWindow):
         roster_scroll.setWidgetResizable(True)
         roster_scroll.setMinimumHeight(170)
         roster_inner = QWidget(roster_scroll)
+        roster_inner.setObjectName("ScrollContent")
         roster_list_layout = QVBoxLayout(roster_inner)
         roster_list_layout.setContentsMargins(2, 2, 2, 2)
         roster_list_layout.setSpacing(3)
@@ -1736,6 +1754,7 @@ class MainWindow(QMainWindow):
         area_layout.addWidget(self.area_mode_current)
         area_layout.addWidget(self.area_mode_fixed)
         area_layout.addWidget(self.area_mode_progression)
+        area_layout.addStretch(1)
 
         # Combat Card
         combat_box = QGroupBox("Combat", content)
@@ -1750,6 +1769,7 @@ class MainWindow(QMainWindow):
         self.defeat_group.addButton(self.defeat_stop_radio)
         combat_layout.addWidget(self.defeat_retry_radio)
         combat_layout.addWidget(self.defeat_stop_radio)
+        combat_layout.addStretch(1)
         row1 = QHBoxLayout()
         row1.setSpacing(10)
         row1.addWidget(area_box, 1)
@@ -1818,7 +1838,6 @@ class MainWindow(QMainWindow):
         for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
             t_btn = QPushButton(tab_name, tune_box)
             t_btn.setObjectName("TuneUpTabBtn")
-            t_btn.setObjectName("NavButton")
             t_btn.setCheckable(True)
             t_btn.clicked.connect(lambda _c=False, t=tab_name: self._on_tuneup_tab_selected(t))
             self.tuneup_tab_group.addButton(t_btn)
@@ -1962,6 +1981,47 @@ class MainWindow(QMainWindow):
         TuneUpTracker.load(Path(self.cfg.tune_up.tracker_path)).reset()
         self._refresh_tuneup_items()
         self.append_log("[INFO] Tune-up tracker reset")
+
+    def _populate_relic_picker(self) -> None:
+        import re
+
+        self.relic_picker_combo.clear()
+        db = getattr(self, "_solver_db", None)
+        seen: set[str] = set()
+        if db is not None:
+            for row in db.tables.get("MazeRelicMaster", []):
+                name = str(row.get("Name") or "").strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                raw_desc = str(row.get("Description") or row.get("Descriptions") or "")
+                clean_desc = re.sub(r"<[^>]+>", "", raw_desc).strip()
+                idx = self.relic_picker_combo.count()
+                self.relic_picker_combo.addItem(name)
+                if clean_desc:
+                    self.relic_picker_combo.setItemData(idx, clean_desc, Qt.ItemDataRole.ToolTipRole)
+        if not seen:
+            for name in _ALL_RELICS:
+                self.relic_picker_combo.addItem(name)
+
+    def _add_selected_relic(self) -> None:
+        name = self.relic_picker_combo.currentText().strip()
+        if not name:
+            return
+        existing = self.relic_editor.all_labels() if hasattr(self.relic_editor, "all_labels") else [
+            self.relic_editor.list_widget.item(i).text()
+            for i in range(self.relic_editor.list_widget.count())
+        ]
+        if name in existing:
+            return
+        items = [(lbl, self.relic_editor.list_widget.item(i).checkState() == Qt.CheckState.Checked) for i, lbl in enumerate(existing)]
+        items.append((name, True))
+        self.relic_editor.set_items(items)
+
+    def _remove_selected_relic(self) -> None:
+        row = self.relic_editor.list_widget.currentRow()
+        if row >= 0:
+            self.relic_editor.list_widget.takeItem(row)
 
     def _on_tuneup_tab_selected(self, tab_name: str) -> None:
         self._active_tuneup_tab = tab_name
