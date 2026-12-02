@@ -140,6 +140,8 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
         idx = win.execution_mode_combo.findData("direct_bridge")
         assert idx >= 0
         win.execution_mode_combo.setCurrentIndex(idx)
+        app.processEvents()
+        assert win.bridge_options_box.isEnabled() is True
         win.bridge_bypass_skip_check.setChecked(True)
         win.bridge_time_scale_spin.setValue(1.5)
         cfg_out = win.to_config()

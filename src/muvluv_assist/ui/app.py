@@ -65,8 +65,8 @@ _NAV_TABS: tuple[str, ...] = (
     "Simulation",
     "Exercises",
     "Event",
-    "Setting",
     "Team Solver",
+    "Setting",
 )
 
 _ROUTE_LABELS: dict[str, str] = {
@@ -276,15 +276,68 @@ QRadioButton::indicator:checked {{
     background-color: #06b6d4;
     border: 3px solid #eef9fc;
 }}
-QLineEdit, QComboBox {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: #eaf7fb;
     border: 1px solid #9fd0e6;
     border-radius: 7px;
     padding: 5px 10px;
     color: #15283a;
 }}
-QLineEdit:focus, QComboBox:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid #06b6d4;
+}}
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 22px;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    width: 18px;
+    border-left: 1px solid rgba(120, 184, 224, 130);
+    background-color: rgba(6, 182, 212, 22);
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+    background-color: rgba(6, 182, 212, 55);
+}}
+QScrollArea, QWidget#ScrollContent {{
+    background: transparent;
+    border: none;
+}}
+QPushButton#TuneUpTabBtn {{
+    text-align: center;
+    padding: 6px 14px;
+    border-radius: 8px;
+    background-color: rgba(255, 255, 255, 165);
+    border: 1px solid rgba(135, 195, 226, 150);
+    color: #24394c;
+    font-weight: 500;
+}}
+QPushButton#TuneUpTabBtn:hover {{
+    background-color: rgba(235, 250, 255, 220);
+}}
+QPushButton#TuneUpTabBtn:checked {{
+    background-color: rgba(6, 182, 212, 34);
+    border: 1px solid #06b6d4;
+    border-bottom: 3px solid #06b6d4;
+    color: #0b2236;
+    font-weight: 700;
+}}
+QPushButton#NavPlaceholderBtn {{
+    text-align: left;
+    padding: 9px 14px;
+    border-radius: 9px;
+    background-color: rgba(255, 255, 255, 110);
+    border: 1px solid rgba(135, 195, 226, 95);
+    color: #5b7285;
+    font-weight: 500;
+}}
+QPushButton#NavPlaceholderBtn:hover {{
+    background-color: rgba(235, 250, 255, 160);
+}}
+QPushButton#NavPlaceholderBtn:checked {{
+    background-color: rgba(210, 242, 252, 210);
+    border-left: 4px solid #67c5dc;
+    color: #2c4356;
 }}
 QComboBox {{
     padding-right: 28px;
@@ -757,6 +810,13 @@ class MazeWorker(QThread):
                         bridge_url=self.cfg.window.bridge_url,
                         timeout_sec=self.cfg.window.bridge_timeout_sec,
                     )
+                    try:
+                        input_ctrl.apply_battle_config(
+                            self.cfg.window.bypass_skip_lock,
+                            self.cfg.window.battle_time_scale,
+                        )
+                    except Exception:
+                        pass
                 elif exec_mode == "semi_background_2":
                     input_ctrl = StealthFollowInputController(
                         cooldown_sec=self.cfg.window.click_cooldown_sec,
@@ -969,7 +1029,11 @@ class MainWindow(QMainWindow):
         self.nav_group.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
 
-        for idx, name in enumerate(_NAV_TABS):
+        active_tabs = ("Main", "Maze Dive", "Simulation", "Team Solver")
+        placeholder_tabs = ("Main Quest", "Exercises", "Event")
+
+        for name in active_tabs:
+            idx = _NAV_TABS.index(name)
             btn = QPushButton(name, panel)
             btn.setObjectName("NavButton")
             btn.setCheckable(True)
@@ -977,7 +1041,30 @@ class MainWindow(QMainWindow):
             self.nav_buttons[name] = btn
             layout.addWidget(btn)
 
+        divider = QFrame(panel)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("background-color: rgba(120, 184, 224, 120);")
+        layout.addWidget(divider)
+
+        for name in placeholder_tabs:
+            idx = _NAV_TABS.index(name)
+            btn = QPushButton(name, panel)
+            btn.setObjectName("NavPlaceholderBtn")
+            btn.setCheckable(True)
+            self.nav_group.addButton(btn, idx)
+            self.nav_buttons[name] = btn
+            layout.addWidget(btn)
+
         layout.addStretch(1)
+
+        setting_idx = _NAV_TABS.index("Setting")
+        setting_btn = QPushButton("Setting", panel)
+        setting_btn.setObjectName("NavButton")
+        setting_btn.setCheckable(True)
+        self.nav_group.addButton(setting_btn, setting_idx)
+        self.nav_buttons["Setting"] = setting_btn
+        layout.addWidget(setting_btn)
+
         self.nav_group.idClicked.connect(self._on_nav_clicked)
         return panel
 
@@ -994,8 +1081,8 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_simulation_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_coming_soon_page())
-        self.stack.addWidget(self._build_setting_page())
         self.stack.addWidget(self._build_team_solver_page())
+        self.stack.addWidget(self._build_setting_page())
         layout.addWidget(self.stack)
 
         maze_idx = _NAV_TABS.index("Maze Dive")
@@ -1068,6 +1155,7 @@ class MainWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(6, 6, 8, 6)
         layout.setSpacing(10)
@@ -1203,8 +1291,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(lbl)
         return page
 
-    def _build_setting_page(self) -> QWidget:
-        page = QWidget(self)
+    def _build_setting_page(self) -> QScrollArea:
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        page = QWidget(scroll)
+        page.setObjectName("ScrollContent")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(10)
@@ -1222,10 +1316,13 @@ class MainWindow(QMainWindow):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.setting_save_btn = QPushButton("Save", cfg_box)
+        self.setting_save_btn.setObjectName("ActionSecondary")
         self.setting_save_btn.clicked.connect(self.save_current_config)
         self.setting_load_btn = QPushButton("Load", cfg_box)
+        self.setting_load_btn.setObjectName("ActionSecondary")
         self.setting_load_btn.clicked.connect(self.load_saved_config)
         self.setting_reset_btn = QPushButton("Reset", cfg_box)
+        self.setting_reset_btn.setObjectName("ActionSecondary")
         self.setting_reset_btn.clicked.connect(self.reset_default_config)
         btn_row.addWidget(self.setting_save_btn)
         btn_row.addWidget(self.setting_load_btn)
@@ -1251,11 +1348,13 @@ class MainWindow(QMainWindow):
         self.execution_mode_combo.addItem("Direct Bridge", "direct_bridge")
         exec_idx = self.execution_mode_combo.findData(self.cfg.window.execution_mode)
         self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
+        self.execution_mode_combo.currentIndexChanged.connect(self._update_bridge_options_enabled)
         exec_row.addWidget(self.execution_mode_combo, 1)
         cfg_layout.addLayout(exec_row)
         layout.addWidget(cfg_box)
 
-        battle_box = QGroupBox("Battle", page)
+        self.bridge_options_box = QGroupBox("Direct Bridge Options", page)
+        battle_box = self.bridge_options_box
         battle_layout = QVBoxLayout(battle_box)
         battle_layout.setSpacing(8)
 
@@ -1282,12 +1381,19 @@ class MainWindow(QMainWindow):
         battle_layout.addLayout(int_row)
 
         self.bridge_toggle_noa_btn = QPushButton("Toggle NoaDebugger Overlay", battle_box)
+        self.bridge_toggle_noa_btn.setObjectName("ActionSecondary")
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
         layout.addWidget(battle_box)
+        self._update_bridge_options_enabled()
         layout.addStretch(1)
-        return page
+        scroll.setWidget(page)
+        return scroll
+
+    def _update_bridge_options_enabled(self) -> None:
+        is_bridge = str(self.execution_mode_combo.currentData() or "") == "direct_bridge"
+        self.bridge_options_box.setEnabled(is_bridge)
 
     def _build_team_solver_page(self) -> QScrollArea:
         from muvluv_assist.data.master_db import load_master_db
@@ -1298,6 +1404,7 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(10)
@@ -1341,10 +1448,13 @@ class MainWindow(QMainWindow):
         self.solver_bulk_lv_spin.setRange(1, 300)
         self.solver_bulk_lv_spin.setValue(100)
         self.solver_bulk_lv_btn = QPushButton("Set Owned Level", roster_box)
+        self.solver_bulk_lv_btn.setObjectName("ActionSecondary")
         self.solver_bulk_lv_btn.clicked.connect(self._apply_bulk_owned_level)
         self.solver_save_roster_btn = QPushButton("Save Roster", roster_box)
+        self.solver_save_roster_btn.setObjectName("ActionSecondary")
         self.solver_save_roster_btn.clicked.connect(self._save_solver_roster)
         self.solver_sync_roster_btn = QPushButton("Sync Roster from Game", roster_box)
+        self.solver_sync_roster_btn.setObjectName("ActionSecondary")
         self.solver_sync_roster_btn.clicked.connect(self._sync_roster_from_game)
         helper_row.addWidget(self.solver_bulk_lv_spin)
         helper_row.addWidget(self.solver_bulk_lv_btn)
@@ -1381,7 +1491,7 @@ class MainWindow(QMainWindow):
                 rar_cb = _NoWheelComboBox(row_w)
                 for rname, rval in rarities.items():
                     if int(rval) > 0:
-                        rar_cb.addItem(str(rname), int(rval))
+                        rar_cb.addItem(str(rname).upper(), int(rval))
                 ridx = rar_cb.findData(entry.rarity)
                 rar_cb.setCurrentIndex(max(0, ridx))
                 row_l.addWidget(chk, 1)
@@ -1406,6 +1516,7 @@ class MainWindow(QMainWindow):
         self.solver_stage_spin.setRange(1, 500)
         self.solver_stage_spin.setValue(1)
         self.solver_inspect_btn = QPushButton("Inspect Stage", stage_box)
+        self.solver_inspect_btn.setObjectName("ActionSecondary")
         self.solver_inspect_btn.clicked.connect(self._inspect_solver_stage)
         s_row.addWidget(self.solver_tower_combo, 1)
         s_row.addWidget(QLabel("Stage #:", stage_box))
@@ -1424,15 +1535,21 @@ class MainWindow(QMainWindow):
         self.solver_owned_only_check = QCheckBox("Owned Only", solve_box)
         self.solver_owned_only_check.setChecked(True)
         self.solver_solve_btn = QPushButton("Solve Best Team", solve_box)
+        self.solver_solve_btn.setObjectName("ActionPrimary")
         self.solver_solve_btn.clicked.connect(self._run_team_solver)
         ctrl_row.addWidget(self.solver_owned_only_check)
         ctrl_row.addStretch(1)
         ctrl_row.addWidget(self.solver_solve_btn)
         sv_layout.addLayout(ctrl_row)
 
-        self.solver_results_lbl = QLabel("", solve_box)
+        self.solver_results_container = QWidget(solve_box)
+        self.solver_results_layout = QVBoxLayout(self.solver_results_container)
+        self.solver_results_layout.setContentsMargins(0, 0, 0, 0)
+        self.solver_results_layout.setSpacing(8)
+        self.solver_results_lbl = QLabel("Click Solve Best Team to view recommendations.", self.solver_results_container)
         self.solver_results_lbl.setWordWrap(True)
-        sv_layout.addWidget(self.solver_results_lbl)
+        self.solver_results_layout.addWidget(self.solver_results_lbl)
+        sv_layout.addWidget(self.solver_results_container)
         layout.addWidget(solve_box)
 
         layout.addStretch(1)
@@ -1539,20 +1656,53 @@ class MainWindow(QMainWindow):
                 include_unowned=not self.solver_owned_only_check.isChecked(),
                 top_k=3,
             )
-            blocks: list[str] = []
+            while self.solver_results_layout.count():
+                item = self.solver_results_layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+
             for rank, rec in enumerate(recs, start=1):
-                bonuses = ", ".join(rec.party_bonuses) if rec.party_bonuses else "None"
-                front = [rec.slots[i].name if rec.slots[i] else "-" for i in range(3)]
-                back = [rec.slots[i].name if rec.slots[i] else "-" for i in range(3, 6)]
-                warn = f"\n  Warning: {' '.join(rec.warnings)}" if rec.warnings else ""
-                blocks.append(
-                    f"#{rank} (Score {rec.score}) | {rec.counters_summary} | Bonuses: {bonuses}\n"
-                    f"  Front: {' | '.join(front)}\n"
-                    f"  Back : {' | '.join(back)}{warn}"
+                card = QFrame(self.solver_results_container)
+                card.setStyleSheet(
+                    "QFrame { background: rgba(234, 247, 251, 210); border: 1px solid #9fd0e6; border-radius: 8px; }"
                 )
-            self.solver_results_lbl.setText("\n\n".join(blocks))
+                c_layout = QVBoxLayout(card)
+                c_layout.setContentsMargins(8, 6, 8, 6)
+                c_layout.setSpacing(4)
+
+                bonuses = ", ".join(rec.party_bonuses) if rec.party_bonuses else "None"
+                hdr = QLabel(f"#{rank} (Score {rec.score}) | {rec.counters_summary} | Bonuses: {bonuses}", card)
+                hdr.setWordWrap(True)
+                hdr.setStyleSheet("font-weight: 600; color: #0e2438; border: none; background: transparent;")
+                c_layout.addWidget(hdr)
+
+                grid = QGridLayout()
+                grid.setSpacing(4)
+                for idx in range(6):
+                    row_i = 0 if idx < 3 else 1
+                    col_i = idx % 3
+                    pos_lbl = f"F{col_i + 1}" if idx < 3 else f"B{col_i + 1}"
+                    uname = rec.slots[idx].name if rec.slots[idx] else "—"
+                    pill = QLabel(f"{pos_lbl}: {uname}", card)
+                    pill.setWordWrap(True)
+                    pill.setStyleSheet(
+                        "background: rgba(255, 255, 255, 210); border: 1px solid #bce0f0; "
+                        "border-radius: 5px; padding: 3px 6px; font-size: 11px; color: #15283a;"
+                    )
+                    grid.addWidget(pill, row_i, col_i)
+                c_layout.addLayout(grid)
+
+                if rec.warnings:
+                    w_lbl = QLabel(f"Warning: {' '.join(rec.warnings)}", card)
+                    w_lbl.setWordWrap(True)
+                    w_lbl.setStyleSheet("color: #b45309; font-size: 11px; border: none; background: transparent;")
+                    c_layout.addWidget(w_lbl)
+
+                self.solver_results_layout.addWidget(card)
         except Exception as exc:
-            self.solver_results_lbl.setText(f"Solver failed: {exc}")
+            err_lbl = QLabel(f"Solver failed: {exc}", self.solver_results_container)
+            err_lbl.setWordWrap(True)
+            self.solver_results_layout.addWidget(err_lbl)
 
     def _build_maze_dive_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
@@ -1561,6 +1711,7 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 8, 8)
         layout.setSpacing(10)
@@ -1585,7 +1736,6 @@ class MainWindow(QMainWindow):
         area_layout.addWidget(self.area_mode_current)
         area_layout.addWidget(self.area_mode_fixed)
         area_layout.addWidget(self.area_mode_progression)
-        layout.addWidget(area_box)
 
         # Combat Card
         combat_box = QGroupBox("Combat", content)
@@ -1600,7 +1750,11 @@ class MainWindow(QMainWindow):
         self.defeat_group.addButton(self.defeat_stop_radio)
         combat_layout.addWidget(self.defeat_retry_radio)
         combat_layout.addWidget(self.defeat_stop_radio)
-        layout.addWidget(combat_box)
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        row1.addWidget(area_box, 1)
+        row1.addWidget(combat_box, 1)
+        layout.addLayout(row1)
 
         # Relic Card
         relic_box = QGroupBox("Relic", content)
@@ -1608,7 +1762,6 @@ class MainWindow(QMainWindow):
         relic_layout.addWidget(QLabel("Priority", relic_box))
         self.relic_editor = PriorityListEditor([], relic_box)
         relic_layout.addWidget(self.relic_editor)
-        layout.addWidget(relic_box)
 
         # Route Card
         route_box = QGroupBox("Route", content)
@@ -1616,7 +1769,11 @@ class MainWindow(QMainWindow):
         route_layout.addWidget(QLabel("Priority", route_box))
         self.route_editor = PriorityListEditor([], route_box)
         route_layout.addWidget(self.route_editor)
-        layout.addWidget(route_box)
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        row2.addWidget(relic_box, 1)
+        row2.addWidget(route_box, 1)
+        layout.addLayout(row2)
 
         # Tune Up Card
         tune_box = QGroupBox("Tune Up", content)
@@ -1660,6 +1817,7 @@ class MainWindow(QMainWindow):
         self.tuneup_tab_buttons: dict[str, QPushButton] = {}
         for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
             t_btn = QPushButton(tab_name, tune_box)
+            t_btn.setObjectName("TuneUpTabBtn")
             t_btn.setObjectName("NavButton")
             t_btn.setCheckable(True)
             t_btn.clicked.connect(lambda _c=False, t=tab_name: self._on_tuneup_tab_selected(t))
@@ -1753,6 +1911,23 @@ class MainWindow(QMainWindow):
 
     def _on_nav_clicked(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
+        self._update_start_button_for_tab(idx)
+
+    def _update_start_button_for_tab(self, idx: int) -> None:
+        running = self._worker is not None and self._worker.isRunning()
+        tab_name = _NAV_TABS[idx] if 0 <= idx < len(_NAV_TABS) else ""
+        if tab_name == "Maze Dive":
+            self.start_btn.setText("Start Maze Dive")
+            self.start_btn.setToolTip("")
+            self.start_btn.setEnabled(not running)
+        elif tab_name == "Simulation":
+            self.start_btn.setText("Start Simulation")
+            self.start_btn.setToolTip("")
+            self.start_btn.setEnabled(not running)
+        else:
+            self.start_btn.setText("Start")
+            self.start_btn.setToolTip("Switch to Maze Dive or Simulation to start")
+            self.start_btn.setEnabled(False)
 
     def _clear_tuneup_rows(self) -> None:
         for row in self.tuneup_rows:
