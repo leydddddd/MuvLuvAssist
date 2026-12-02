@@ -300,8 +300,10 @@ class SimulationRunner:
             if isinstance(sim_attempts, dict) and self.active_tower in sim_attempts:
                 live_left = sim_attempts[self.active_tower]
             if isinstance(live_left, int):
+                att_src = "MemoryDB"
                 out_of_attempts = live_left <= 0
             else:
+                att_src = "OCR"
                 attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
                 btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
                 out_of_attempts = bool(re.search(r"\b0\s*attempts?\b", attempts_text)) or btn_color != "pink"
@@ -310,11 +312,11 @@ class SimulationRunner:
                     if not self._click(hwnd, SIM_BACK_PT, client_size):
                         return "WAIT"
                     self.logger.status(
-                        f"[Sim #{self.run_num}] 0 attempts left -> switching to {self.active_tower}"
+                        f"[Sim #{self.run_num}] [{att_src}] 0 attempts left -> switching to {self.active_tower}"
                     )
                     return f"0 attempts -> {self.active_tower}"
                 self.logger.status(
-                    f"[Sim #{self.run_num} | {self.active_tower}] 0 attempts left today -> stopping cleanly"
+                    f"[Sim #{self.run_num} | {self.active_tower}] [{att_src}] 0 attempts left today -> stopping cleanly"
                 )
                 self.stopped = True
                 return "STOP"

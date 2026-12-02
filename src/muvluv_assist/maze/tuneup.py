@@ -195,6 +195,7 @@ class TuneUpSpender:
         self._sleep = sleep_fn
         self.tracker = tracker
         self._last_capture: np.ndarray | None = None
+        self._ore_source: str = "OCR"
 
     def _get_live_state(self) -> dict[str, Any] | None:
         get_state = getattr(self.input_ctrl, "get_state", None)
@@ -213,7 +214,9 @@ class TuneUpSpender:
             maze_st = st.get("maze") or {}
             live_ore = maze_st.get("ore")
             if isinstance(live_ore, int):
+                self._ore_source = "MemoryDB"
                 return live_ore
+        self._ore_source = "OCR"
         img = _validate_bgr(bgr)
         val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
         if val is not None:

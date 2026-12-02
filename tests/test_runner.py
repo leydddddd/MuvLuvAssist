@@ -1638,3 +1638,48 @@ def test_maze_hybrid_live_state_override_and_ocr_fallback(tmp_path: Path, ocr_en
         assert sp.read_ore(blank) is None
     finally:
         logger.close()
+
+
+def test_ui_graph_resolution_and_area_zero_guard(tmp_path: Path, ocr_engine: OcrEngine):
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    ui_payload = {
+        "ok": True,
+        "active_screen": "Lobby",
+        "buttons": [
+            {"name": "Button Variant Preparation (1)", "path": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)", "text": "Prepare", "x": 1669, "y": 835, "interactable": True},
+            {"name": "Button Variant TuneUp (1)", "path": "Panel/Buttons/Button Variant TuneUp (1)", "text": "Tune-up Status", "x": 1152, "y": 835, "interactable": True},
+        ],
+    }
+    match = resolve_ui_graph(ui_payload, {"in_battle": False})
+    assert match.state == ScreenState.LOBBY
+    assert match.buttons["prepare"] == (1669, 835)
+
+    # Verify area=0 from /state does NOT clobber Lobby OCR area
+    lobby_frame = _load_rgb_frame("frame_0007")
+    class ZeroAreaInput(RecordingInput):
+        def get_state(self):
+            return {"ok": True, "maze": {"area": 0, "ore": 50}}
+        def get_ui(self):
+            return ui_payload
+
+    inp = ZeroAreaInput()
+    logger = AssistLogger(tmp_path / "zero_area")
+    try:
+        r = MazeRunner(
+            AppConfig(start_area=StartAreaConfig(mode="fixed", target_area=20), window=WindowConfig(screenshot_interval_sec=0.0)),
+            FakeWindowController([lobby_frame]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = r.step_once()
+        assert r.current_area == 20
+        assert res == "Lobby -> Prepare"
+        assert inp.clicks[0][1] == (1669, 835)  # clicked via UI graph!
+        status_text = (tmp_path / "zero_area" / "status.log").read_text(encoding="utf-8")
+        assert "[OCR/UI]" in status_text
+    finally:
+        logger.close()

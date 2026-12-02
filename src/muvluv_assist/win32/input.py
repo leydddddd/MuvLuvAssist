@@ -429,6 +429,10 @@ class DirectBridgeInputController:
         """Fetch live game state via `GET /state`, returning `None` if unreachable."""
         return self._get_json("/state")
 
+    def get_ui(self) -> dict[str, Any] | None:
+        """Fetch live active Unity UI buttons/canvases via `GET /ui`, returning `None` if unreachable."""
+        return self._get_json("/ui")
+
     def get_roster_info(self) -> dict[str, Any] | None:
         """Fetch full `GET /roster` JSON payload including `memory_db_ready` and `debug`."""
         return self._get_json("/roster")

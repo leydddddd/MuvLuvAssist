@@ -30,6 +30,7 @@ from muvluv_assist.maze.tuneup import (
     _match_card_rule,
 )
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
+from muvluv_assist.maze.ui_graph import UiNodeMatch, resolve_ui_graph
 from muvluv_assist.vision.matcher import (
     classify_button_color,
     has_pink_cta_bottom_right,
@@ -163,6 +164,9 @@ class MazeRunner:
         self._last_skip_click_at: float | None = None
         self._last_battle_at: float | None = None
         self._tick_live_state: dict[str, Any] | None = None
+        self._tick_ui_match: UiNodeMatch | None = None
+        self._area_source: str = "OCR"
+        self._ore_source: str = "OCR"
         self._relic_names_by_id: dict[int, str] | None = None
         self._last_min_hp_pct: int | None = None
         self._run_completion_pending: bool = False
@@ -422,10 +426,16 @@ class MazeRunner:
                 return f"Start Area {obs.area:03d} -> {target_area:03d} ({arrow_sym})"
 
         self._area_adjust_steps = 0
-        if not self._click(hwnd, LOBBY_PREPARE_PT, client_size):
+        prepare_pt = (
+            self._tick_ui_match.buttons.get("prepare")
+            if self._tick_ui_match is not None
+            else None
+        )
+        btn_src = "UI" if prepare_pt is not None else "OCR"
+        if not self._click(hwnd, prepare_pt or LOBBY_PREPARE_PT, client_size):
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()}] Start Area verified: {self._area_str()} -> clicking Prepare"
+            f"[Run #{self.run_num} | Area {self._area_str()}] [{self._area_source}/{btn_src}] Start Area verified: {self._area_str()} -> clicking Prepare"
         )
         return "Lobby -> Prepare"
 
@@ -446,11 +456,17 @@ class MazeRunner:
         self._last_skip_click_at = None
         self._last_min_hp_pct = None
         self._enforce_battle_pacing()
-        if not self._click(hwnd, PREP_EXPLORE_PT, client_size):
+        explore_pt = (
+            self._tick_ui_match.buttons.get("explore")
+            if self._tick_ui_match is not None
+            else None
+        )
+        btn_src = "UI" if explore_pt is not None else "OCR"
+        if not self._click(hwnd, explore_pt or PREP_EXPLORE_PT, client_size):
             return "WAIT"
         self._last_battle_at = self._monotonic()
         self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()}] Quest Preparation -> clicking Explore"
+            f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] Quest Preparation -> clicking Explore"
         )
         return "Quest Prep -> Explore"
 
@@ -857,6 +873,7 @@ class MazeRunner:
         bgr = pil_to_bgr(rgb_img)
         obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
         self._tick_live_state = None
+        self._tick_ui_match = None
         if hasattr(self.input_ctrl, "get_state"):
             try:
                 st = self.input_ctrl.get_state()
@@ -865,7 +882,10 @@ class MazeRunner:
                     maze_st = st.get("maze") or {}
                     live_area = maze_st.get("area")
                     live_ore = maze_st.get("ore")
-                    if isinstance(live_area, int) and obs.area is None:
+                    if isinstance(live_area, int) and live_area > 0 and (
+                        obs.area is None or obs.state == ScreenState.LOBBY
+                    ):
+                        self._area_source = "MemoryDB"
                         obs = ScreenObservation(
                             state=obs.state,
                             area=live_area,
@@ -873,15 +893,10 @@ class MazeRunner:
                             ore=obs.ore,
                             header_text=obs.header_text,
                         )
-                    elif isinstance(live_area, int) and obs.state == ScreenState.LOBBY:
-                        obs = ScreenObservation(
-                            state=obs.state,
-                            area=live_area,
-                            progress=obs.progress,
-                            ore=obs.ore,
-                            header_text=obs.header_text,
-                        )
-                    if isinstance(live_ore, int):
+                    else:
+                        self._area_source = "OCR"
+                    if isinstance(live_ore, int) and live_ore >= 0:
+                        self._ore_source = "MemoryDB"
                         obs = ScreenObservation(
                             state=obs.state,
                             area=obs.area,
@@ -889,8 +904,16 @@ class MazeRunner:
                             ore=live_ore,
                             header_text=obs.header_text,
                         )
+                    else:
+                        self._ore_source = "OCR"
             except Exception:
                 self._tick_live_state = None
+        if hasattr(self.input_ctrl, "get_ui"):
+            try:
+                ui_payload = self.input_ctrl.get_ui()
+                self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
+            except Exception:
+                self._tick_ui_match = None
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:
