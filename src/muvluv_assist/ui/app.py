@@ -1253,25 +1253,39 @@ class MainWindow(QMainWindow):
         self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
         exec_row.addWidget(self.execution_mode_combo, 1)
         cfg_layout.addLayout(exec_row)
+        layout.addWidget(cfg_box)
 
-        self.bridge_bypass_skip_check = QCheckBox("Bypass Battle Skip-Lock (Direct Bridge)", cfg_box)
+        battle_box = QGroupBox("Battle", page)
+        battle_layout = QVBoxLayout(battle_box)
+        battle_layout.setSpacing(8)
+
+        self.bridge_bypass_skip_check = QCheckBox("Bypass Animation", battle_box)
         self.bridge_bypass_skip_check.setChecked(bool(self.cfg.window.bypass_skip_lock))
-        cfg_layout.addWidget(self.bridge_bypass_skip_check)
+        battle_layout.addWidget(self.bridge_bypass_skip_check)
 
         spd_row = QHBoxLayout()
-        spd_row.addWidget(QLabel("Playback Speed (1.0x - 2.0x):", cfg_box))
-        self.bridge_time_scale_spin = QDoubleSpinBox(cfg_box)
+        spd_row.addWidget(QLabel("Speed Modifier (1.0x - 2.0x):", battle_box))
+        self.bridge_time_scale_spin = QDoubleSpinBox(battle_box)
         self.bridge_time_scale_spin.setRange(1.0, 2.0)
         self.bridge_time_scale_spin.setSingleStep(0.1)
         self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(self.cfg.window.battle_time_scale))))
         spd_row.addWidget(self.bridge_time_scale_spin)
-        cfg_layout.addLayout(spd_row)
+        battle_layout.addLayout(spd_row)
 
-        self.bridge_toggle_noa_btn = QPushButton("Toggle NoaDebugger Overlay", cfg_box)
+        int_row = QHBoxLayout()
+        int_row.addWidget(QLabel("Min Battle Interval (s):", battle_box))
+        self.bridge_min_interval_spin = QDoubleSpinBox(battle_box)
+        self.bridge_min_interval_spin.setRange(0.0, 30.0)
+        self.bridge_min_interval_spin.setSingleStep(0.5)
+        self.bridge_min_interval_spin.setValue(max(0.0, float(self.cfg.window.min_battle_interval_sec)))
+        int_row.addWidget(self.bridge_min_interval_spin)
+        battle_layout.addLayout(int_row)
+
+        self.bridge_toggle_noa_btn = QPushButton("Toggle NoaDebugger Overlay", battle_box)
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
-        cfg_layout.addWidget(self.bridge_toggle_noa_btn)
+        battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
-        layout.addWidget(cfg_box)
+        layout.addWidget(battle_box)
         layout.addStretch(1)
         return page
 
@@ -1893,6 +1907,7 @@ class MainWindow(QMainWindow):
         self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
         self.bridge_bypass_skip_check.setChecked(bool(cfg.window.bypass_skip_lock))
         self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(cfg.window.battle_time_scale))))
+        self.bridge_min_interval_spin.setValue(max(0.0, float(cfg.window.min_battle_interval_sec)))
 
         tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)
         self.sim_tower_combo.setCurrentIndex(max(0, tower_idx))
@@ -1961,6 +1976,7 @@ class MainWindow(QMainWindow):
                 execution_mode=str(self.execution_mode_combo.currentData() or "semi_background"),
                 bypass_skip_lock=self.bridge_bypass_skip_check.isChecked(),
                 battle_time_scale=float(self.bridge_time_scale_spin.value()),
+                min_battle_interval_sec=float(self.bridge_min_interval_spin.value()),
             ),
             start_area=replace(cfg.start_area, mode=area_mode, target_area=target_area),
             combat=replace(

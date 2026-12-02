@@ -497,7 +497,7 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
     ctrl.apply_battle_config(True, 5.0)
     ctrl.toggle_noa_debugger()
 
-    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "time_scale": 2.0})
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
     assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
 
     # Occluded by another root HWND -> also falls back cleanly
@@ -545,5 +545,5 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
     ctrl.apply_battle_config(True, 5.0)
     ctrl.toggle_noa_debugger()
 
-    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "time_scale": 2.0})
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
     assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})

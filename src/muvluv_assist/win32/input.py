@@ -401,21 +401,22 @@ class DirectBridgeInputController:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise RuntimeError(f"Direct Bridge unreachable at {self.bridge_url}{path}: {exc}") from exc
 
-    def apply_battle_config(self, bypass_skip_lock: bool, time_scale: float) -> dict[str, Any]:
-        """Send `POST /battle/config` with `time_scale` clamped to `[1.0, 2.0]`."""
-        clamped = max(1.0, min(2.0, float(time_scale)))
+    def apply_battle_config(self, bypass_skip_lock: bool, menu_time_scale: float) -> dict[str, Any]:
+        """Send `POST /battle/config` with `menu_time_scale` clamped to `[1.0, 2.0]`."""
+        clamped = max(1.0, min(2.0, float(menu_time_scale)))
         return self._post_json(
             "/battle/config",
-            {"bypass_skip_lock": bool(bypass_skip_lock), "time_scale": clamped},
+            {"bypass_skip_lock": bool(bypass_skip_lock), "menu_time_scale": clamped},
         )
 
     def toggle_noa_debugger(self) -> dict[str, Any]:
         """Send `POST /debug/toggle` to show/hide the NoaDebugger overlay."""
         return self._post_json("/debug/toggle")
 
-    def trigger_battle_skip(self) -> dict[str, Any]:
-        """Send `POST /battle/skip` on the main thread."""
-        return self._post_json("/battle/skip")
+    def trigger_battle_skip(self) -> bool:
+        """Send `POST /battle/skip` on the main thread; return True if skipped."""
+        res = self._post_json("/battle/skip")
+        return bool(res.get("skipped", False))
 
 
 __all__ = [
