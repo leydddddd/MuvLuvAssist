@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -1253,6 +1254,23 @@ class MainWindow(QMainWindow):
         exec_row.addWidget(self.execution_mode_combo, 1)
         cfg_layout.addLayout(exec_row)
 
+        self.bridge_bypass_skip_check = QCheckBox("Bypass Battle Skip-Lock (Direct Bridge)", cfg_box)
+        self.bridge_bypass_skip_check.setChecked(bool(self.cfg.window.bypass_skip_lock))
+        cfg_layout.addWidget(self.bridge_bypass_skip_check)
+
+        spd_row = QHBoxLayout()
+        spd_row.addWidget(QLabel("Playback Speed (1.0x - 2.0x):", cfg_box))
+        self.bridge_time_scale_spin = QDoubleSpinBox(cfg_box)
+        self.bridge_time_scale_spin.setRange(1.0, 2.0)
+        self.bridge_time_scale_spin.setSingleStep(0.1)
+        self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(self.cfg.window.battle_time_scale))))
+        spd_row.addWidget(self.bridge_time_scale_spin)
+        cfg_layout.addLayout(spd_row)
+
+        self.bridge_toggle_noa_btn = QPushButton("Toggle NoaDebugger Overlay", cfg_box)
+        self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
+        cfg_layout.addWidget(self.bridge_toggle_noa_btn)
+
         layout.addWidget(cfg_box)
         layout.addStretch(1)
         return page
@@ -1873,6 +1891,8 @@ class MainWindow(QMainWindow):
         self.dry_run_check.setChecked(bool(cfg.window.dry_run))
         exec_idx = self.execution_mode_combo.findData(cfg.window.execution_mode)
         self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
+        self.bridge_bypass_skip_check.setChecked(bool(cfg.window.bypass_skip_lock))
+        self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(cfg.window.battle_time_scale))))
 
         tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)
         self.sim_tower_combo.setCurrentIndex(max(0, tower_idx))
@@ -1939,6 +1959,8 @@ class MainWindow(QMainWindow):
                 cfg.window,
                 dry_run=self.dry_run_check.isChecked(),
                 execution_mode=str(self.execution_mode_combo.currentData() or "semi_background"),
+                bypass_skip_lock=self.bridge_bypass_skip_check.isChecked(),
+                battle_time_scale=float(self.bridge_time_scale_spin.value()),
             ),
             start_area=replace(cfg.start_area, mode=area_mode, target_area=target_area),
             combat=replace(
@@ -1967,6 +1989,18 @@ class MainWindow(QMainWindow):
 
     def append_log(self, line: str) -> None:
         self.log_output.appendPlainText(line)
+
+    def _toggle_noa_debugger_clicked(self) -> None:
+        try:
+            ctrl = DirectBridgeInputController(
+                cooldown_sec=0.0,
+                bridge_url=self.cfg.window.bridge_url,
+                timeout_sec=self.cfg.window.bridge_timeout_sec,
+            )
+            res = ctrl.toggle_noa_debugger()
+            self.append_log(f"[INFO] NoaDebugger visible={res.get('noa_debugger_visible')}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Direct Bridge", str(exc))
 
     def save_current_config(self) -> None:
         try:

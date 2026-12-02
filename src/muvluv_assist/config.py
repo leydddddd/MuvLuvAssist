@@ -59,6 +59,9 @@ class WindowConfig:
     idle_max_wait_ms: int = 1500
     bridge_url: str = "http://127.0.0.1:8766"
     bridge_timeout_sec: float = 1.5
+    bypass_skip_lock: bool = False
+    battle_time_scale: float = 1.0
+    min_battle_interval_sec: float = 3.0
 
 
 @dataclass

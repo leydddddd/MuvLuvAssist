@@ -387,6 +387,36 @@ class DirectBridgeInputController:
         self._last_click_time = time.monotonic()
         return bool(body.get("clicked", False))
 
+    def _post_json(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = json.dumps(data or {}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.bridge_url}{path}",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise RuntimeError(f"Direct Bridge unreachable at {self.bridge_url}{path}: {exc}") from exc
+
+    def apply_battle_config(self, bypass_skip_lock: bool, time_scale: float) -> dict[str, Any]:
+        """Send `POST /battle/config` with `time_scale` clamped to `[1.0, 2.0]`."""
+        clamped = max(1.0, min(2.0, float(time_scale)))
+        return self._post_json(
+            "/battle/config",
+            {"bypass_skip_lock": bool(bypass_skip_lock), "time_scale": clamped},
+        )
+
+    def toggle_noa_debugger(self) -> dict[str, Any]:
+        """Send `POST /debug/toggle` to show/hide the NoaDebugger overlay."""
+        return self._post_json("/debug/toggle")
+
+    def trigger_battle_skip(self) -> dict[str, Any]:
+        """Send `POST /battle/skip` on the main thread."""
+        return self._post_json("/battle/skip")
+
 
 __all__ = [
     "DEFAULT_CANONICAL_SIZE",

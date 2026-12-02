@@ -468,6 +468,38 @@ def test_stealth_follow_falls_back_when_clamped_or_occluded(monkeypatch):
     assert ("uncloak", 101) in calls
     assert ("click", 18) in calls
 
+
+def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
+    import json
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        calls.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+        return FakeResp(b'{"ok": true, "noa_debugger_visible": true}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ctrl = DirectBridgeInputController(cooldown_sec=0.0)
+    ctrl.apply_battle_config(True, 5.0)
+    ctrl.toggle_noa_debugger()
+
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "time_scale": 2.0})
+    assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
+
     # Occluded by another root HWND -> also falls back cleanly
     calls.clear()
 
@@ -483,3 +515,35 @@ def test_stealth_follow_falls_back_when_clamped_or_occluded(monkeypatch):
     assert ("move", 0, 0) in calls
     assert ("uncloak", 101) in calls
     assert ("click", 18) in calls
+
+
+def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
+    import json
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        calls.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+        return FakeResp(b'{"ok": true, "noa_debugger_visible": true}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ctrl = DirectBridgeInputController(cooldown_sec=0.0)
+    ctrl.apply_battle_config(True, 5.0)
+    ctrl.toggle_noa_debugger()
+
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "time_scale": 2.0})
+    assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
