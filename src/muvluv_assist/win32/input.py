@@ -413,10 +413,9 @@ class DirectBridgeInputController:
         """Send `POST /debug/toggle` to show/hide the NoaDebugger overlay."""
         return self._post_json("/debug/toggle")
 
-    def trigger_battle_skip(self) -> bool:
-        """Send `POST /battle/skip` on the main thread; return True if skipped."""
-        res = self._post_json("/battle/skip")
-        return bool(res.get("skipped", False))
+    def trigger_battle_skip(self) -> dict[str, Any]:
+        """Send `POST /battle/skip` on the main thread and return the JSON payload."""
+        return self._post_json("/battle/skip")
 
     def _get_json(self, path: str) -> dict[str, Any] | None:
         req = urllib.request.Request(f"{self.bridge_url}{path}", method="GET")
@@ -430,9 +429,13 @@ class DirectBridgeInputController:
         """Fetch live game state via `GET /state`, returning `None` if unreachable."""
         return self._get_json("/state")
 
+    def get_roster_info(self) -> dict[str, Any] | None:
+        """Fetch full `GET /roster` JSON payload including `memory_db_ready` and `debug`."""
+        return self._get_json("/roster")
+
     def get_roster(self) -> list[dict[str, Any]] | None:
         """Fetch live owned characters via `GET /roster`, returning `None` if unreachable."""
-        data = self._get_json("/roster")
+        data = self.get_roster_info()
         if not data or not isinstance(data.get("characters"), list):
             return None
         return data["characters"]

@@ -122,6 +122,8 @@ class SimulationRunner:
         self._prev_bgr: np.ndarray | None = None
         self._prev_key_down: dict[int, bool] = {}
         self._last_skip_click_at: float | None = None
+        self._last_battle_at: float | None = None
+        self._tick_live_state: dict[str, Any] | None = None
         self._defeat_count_on_stage: int = 0
         self._auto_form_done_for_stage: bool = False
         self._empty_team_auto_pending: bool = False
@@ -293,9 +295,17 @@ class SimulationRunner:
             return "STOP"
 
         if self.active_tower != "all_attributes" and self.cfg.simulation.stop_on_zero_attempts:
-            attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
-            btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
-            if re.search(r"\b0\s*attempts?\b", attempts_text) or btn_color != "pink":
+            sim_attempts = ((self._tick_live_state or {}).get("simulation") or {}).get("attempts_left")
+            live_left = None
+            if isinstance(sim_attempts, dict) and self.active_tower in sim_attempts:
+                live_left = sim_attempts[self.active_tower]
+            if isinstance(live_left, int):
+                out_of_attempts = live_left <= 0
+            else:
+                attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
+                btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
+                out_of_attempts = bool(re.search(r"\b0\s*attempts?\b", attempts_text)) or btn_color != "pink"
+            if out_of_attempts:
                 if self._advance_tower_or_stop():
                     if not self._click(hwnd, SIM_BACK_PT, client_size):
                         return "WAIT"
@@ -376,12 +386,22 @@ class SimulationRunner:
             self.logger.status(f"[Sim #{self.run_num} | Stage {self._stage_str()}] {msg}")
             return "Quest Prep -> Auto"
 
+        self._enforce_battle_pacing()
         if not self._click(hwnd, SIM_PREP_DEPLOY_PT, client_size):
             return "WAIT"
+        self._last_battle_at = self._monotonic()
         self.logger.status(
             f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] Clicking Deploy"
         )
         return "Quest Prep -> Deploy"
+
+    def _enforce_battle_pacing(self) -> None:
+        min_interval = float(getattr(self.cfg.window, "min_battle_interval_sec", 0.0) or 0.0)
+        if min_interval <= 0.0 or self._last_battle_at is None:
+            return
+        remaining = min_interval - (self._monotonic() - self._last_battle_at)
+        if remaining > 0.0:
+            self._sleep(remaining)
 
     def _handle_combat(
         self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int], now: float
@@ -398,6 +418,20 @@ class SimulationRunner:
             return "WAIT"
 
         if has_skip_button(bgr):
+            if getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
+                self.input_ctrl, "trigger_battle_skip"
+            ):
+                try:
+                    res = self.input_ctrl.trigger_battle_skip()
+                    if isinstance(res, dict) and res.get("skipped"):
+                        self._last_skip_click_at = now
+                        self._combat_wait_logged = False
+                        self.logger.status(
+                            f"[Sim #{self.run_num} | Stage {self._stage_str()}] Combat -> skipped via Direct Bridge"
+                        )
+                        return "Combat -> SKIP"
+                except Exception:
+                    pass
             if not self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
                 return "WAIT"
             self._last_skip_click_at = now
@@ -414,6 +448,7 @@ class SimulationRunner:
 
     def _handle_victory(self, hwnd: int, client_size: tuple[int, int]) -> str:
         self._last_skip_click_at = None
+        self._last_battle_at = self._monotonic()
         self._defeat_count_on_stage = 0
         self._auto_form_done_for_stage = False
         self.completed_runs += 1
@@ -490,6 +525,14 @@ class SimulationRunner:
         )
         bgr = pil_to_bgr(rgb_img)
         obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
+        self._tick_live_state = None
+        if hasattr(self.input_ctrl, "get_state"):
+            try:
+                st = self.input_ctrl.get_state()
+                if isinstance(st, dict):
+                    self._tick_live_state = st
+            except Exception:
+                self._tick_live_state = None
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:

@@ -1514,3 +1514,127 @@ def test_tuneup_exit_confirmation_clicks_ok_without_rerunning_session(
         assert runner._tuneup_done_for_run is False
     finally:
         logger.close()
+
+
+def test_maze_direct_bridge_skip_fallback_and_pacing(tmp_path: Path, ocr_engine: OcrEngine, monkeypatch):
+    import numpy as np
+    from muvluv_assist.vision.roi import COMBAT_SKIP_BOX
+
+    monkeypatch.setattr("muvluv_assist.maze.runner.has_skip_button", lambda _b: True)
+    combat_bgr = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    combat_img = Image.fromarray(combat_bgr)
+
+    class BridgeInput(RecordingInput):
+        def __init__(self, skip_res):
+            super().__init__()
+            self.skip_res = skip_res
+            self.skip_calls = 0
+
+        def trigger_battle_skip(self):
+            self.skip_calls += 1
+            return self.skip_res
+
+    sleeps: list[float] = []
+    now_t = [10.0]
+
+    def _mono():
+        return now_t[0]
+
+    # 1. trigger_battle_skip returns skipped=True -> skips COMBAT_SKIP_BOX click
+    inp_ok = BridgeInput({"ok": True, "skipped": True, "reason": "HandleSkipAction"})
+    logger1 = AssistLogger(tmp_path / "l1")
+    try:
+        r1 = MazeRunner(
+            AppConfig(window=WindowConfig(bypass_skip_lock=True, min_battle_interval_sec=3.0)),
+            FakeWindowController([combat_img]),
+            inp_ok,
+            ocr_engine,
+            logger1,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=sleeps.append,
+            monotonic_fn=_mono,
+        )
+        assert r1._handle_combat(combat_bgr, 1, (1920, 1013), 10.0) == "Combat -> SKIP"
+        assert inp_ok.skip_calls == 1
+        assert inp_ok.clicks == []
+
+        # Pacing enforcement: last_battle_at=10.0, now=11.2, min_interval=3.0 -> sleeps ~1.8s
+        r1._last_battle_at = 10.0
+        now_t[0] = 11.2
+        r1._enforce_battle_pacing()
+        assert len(sleeps) == 1 and abs(sleeps[0] - 1.8) < 1e-6
+    finally:
+        logger1.close()
+
+    # 2. trigger_battle_skip returns skipped=False -> falls back to COMBAT_SKIP_BOX click
+    inp_fb = BridgeInput({"ok": True, "skipped": False, "reason": "Not in active battle"})
+    logger2 = AssistLogger(tmp_path / "l2")
+    try:
+        r2 = MazeRunner(
+            AppConfig(window=WindowConfig(bypass_skip_lock=True)),
+            FakeWindowController([combat_img]),
+            inp_fb,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert r2._handle_combat(combat_bgr, 1, (1920, 1013), 20.0) == "Combat -> SKIP"
+        assert inp_fb.skip_calls == 1
+        assert len(inp_fb.clicks) == 1
+        assert inp_fb.clicks[0][1] == COMBAT_SKIP_BOX.center
+    finally:
+        logger2.close()
+
+
+def test_maze_hybrid_live_state_override_and_ocr_fallback(tmp_path: Path, ocr_engine: OcrEngine):
+    import numpy as np
+    from muvluv_assist.maze.tuneup import TuneUpSpender
+    from muvluv_assist.vision.roi import RELIC_CARD_BOXES
+
+    class LiveStateInput(RecordingInput):
+        def __init__(self, state_payload):
+            super().__init__()
+            self.state_payload = state_payload
+            self.state_calls = 0
+
+        def get_state(self):
+            self.state_calls += 1
+            return self.state_payload
+
+    relic_frame = _load_rgb_frame("frame_0034")
+    state_ok = {
+        "ok": True,
+        "maze": {"area": 49, "ore": 777, "relic_ids": [101, 102, 103], "tuneup_levels": {}},
+    }
+    inp = LiveStateInput(state_ok)
+    logger = AssistLogger(tmp_path / "hybrid")
+    try:
+        r = MazeRunner(
+            AppConfig(
+                relic_priority=["Reflect"],
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                tune_up=TuneUpConfig(use_tracker=False),
+            ),
+            FakeWindowController([relic_frame]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        r._relic_names_by_id = {101: "Other", 102: "Reflect", 103: "Burst"}
+        desc = r.step_once()
+        assert inp.state_calls == 1  # cached once per tick
+        assert r.current_area == 49
+        assert "Reflect (MemoryDB)" in desc
+        assert inp.clicks[0][1] == RELIC_CARD_BOXES[1].center
+
+        # TuneUpSpender.read_ore uses live Ore over OCR, and falls back when None
+        sp = TuneUpSpender(TuneUpConfig(use_tracker=False), ocr_engine, inp, logger)
+        blank = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        assert sp.read_ore(blank) == 777
+        inp.state_payload = None
+        assert sp.read_ore(blank) is None
+    finally:
+        logger.close()

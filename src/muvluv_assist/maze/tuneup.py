@@ -196,8 +196,24 @@ class TuneUpSpender:
         self.tracker = tracker
         self._last_capture: np.ndarray | None = None
 
-    def read_ore(self, bgr: np.ndarray) -> int | None:
-        """Read the current Tatsumiya Ore balance from the top-right pill."""
+    def _get_live_state(self) -> dict[str, Any] | None:
+        get_state = getattr(self.input_ctrl, "get_state", None)
+        if get_state is None:
+            return None
+        try:
+            st = get_state()
+            return st if isinstance(st, dict) else None
+        except Exception:
+            return None
+
+    def read_ore(self, bgr: np.ndarray, live_state: dict[str, Any] | None = None) -> int | None:
+        """Read the current Tatsumiya Ore balance, preferring live MemoryDB over OCR."""
+        st = live_state if live_state is not None else self._get_live_state()
+        if st:
+            maze_st = st.get("maze") or {}
+            live_ore = maze_st.get("ore")
+            if isinstance(live_ore, int):
+                return live_ore
         img = _validate_bgr(bgr)
         val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
         if val is not None:
@@ -551,7 +567,18 @@ class TuneUpSpender:
         if frame is None:
             return -1
 
-        ore = self.read_ore(frame)
+        live_state = self._get_live_state()
+        if live_state and self.tracker is not None:
+            t_lvls = (live_state.get("maze") or {}).get("tuneup_levels")
+            if isinstance(t_lvls, dict) and t_lvls:
+                if hasattr(self.tracker, "sync_from_bridge"):
+                    self.tracker.sync_from_bridge(t_lvls)
+                elif hasattr(self.tracker, "items") and isinstance(self.tracker.items, dict):
+                    for k, lv in t_lvls.items():
+                        if str(k) in self.tracker.items and isinstance(lv, int):
+                            self.tracker.items[str(k)]["level"] = lv
+
+        ore = self.read_ore(frame, live_state=live_state)
         if not self.cfg.enabled:
             return self._finish_with_done(
                 ore,

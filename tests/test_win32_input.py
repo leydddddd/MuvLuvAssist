@@ -529,6 +529,8 @@ def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
     assert st is not None and st["maze"]["area"] == 50
     ros = ctrl.get_roster()
     assert ros == [{"character_id": 1, "level": 80, "rarity": 7}]
+    info = ctrl.get_roster_info()
+    assert info is not None and info["ok"] is True
 
     def fail_urlopen(req, timeout=0):
         raise urllib.error.URLError("offline")
@@ -614,6 +616,8 @@ def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
     assert st is not None and st["maze"]["area"] == 50
     ros = ctrl.get_roster()
     assert ros == [{"character_id": 1, "level": 80, "rarity": 7}]
+    info = ctrl.get_roster_info()
+    assert info is not None and info["ok"] is True
 
     def fail_urlopen(req, timeout=0):
         raise urllib.error.URLError("offline")

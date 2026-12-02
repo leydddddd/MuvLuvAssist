@@ -294,7 +294,12 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid #06b6d4;
 }}
 QSpinBox, QDoubleSpinBox {{
-    padding: 4px 24px 4px 8px;
+    padding: 5px 24px 5px 10px;
+}}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
+    border: none;
+    background: transparent;
+    padding: 0 0 0 6px;
 }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
@@ -544,7 +549,7 @@ def _infer_sub_tab(tab: str, item: str, explicit_sub_tab: str | None = None) -> 
 class PriorityListEditor(QWidget):
     """Checkable, reorderable priority list with Up/Down buttons."""
 
-    def __init__(self, items: list[tuple[str, bool]], parent: QWidget | None = None) -> None:
+    def __init__(self, items: list[tuple[str, bool]], parent: QWidget | None = None, *, removable: bool = False) -> None:
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -569,6 +574,12 @@ class PriorityListEditor(QWidget):
 
         btn_col.addWidget(self.up_btn)
         btn_col.addWidget(self.down_btn)
+        if removable:
+            self.remove_btn = QPushButton("×", self)
+            self.remove_btn.setObjectName("ActionSecondary")
+            self.remove_btn.setFixedWidth(34)
+            self.remove_btn.clicked.connect(self._remove_selected)
+            btn_col.addWidget(self.remove_btn)
         btn_col.addStretch(1)
         layout.addLayout(btn_col)
 
@@ -599,6 +610,24 @@ class PriorityListEditor(QWidget):
         self.list_widget.insertItem(target, item)
         self.list_widget.setCurrentRow(target)
 
+    def _remove_selected(self) -> None:
+        row = self.list_widget.currentRow()
+        if row >= 0:
+            self.list_widget.takeItem(row)
+
+    def add_item(self, label: str, checked: bool = True, tooltip: str = "") -> bool:
+        for idx in range(self.list_widget.count()):
+            existing = self.list_widget.item(idx)
+            if existing is not None and existing.text() == label:
+                return False
+        item = QListWidgetItem(label)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        if tooltip:
+            item.setToolTip(tooltip)
+        self.list_widget.addItem(item)
+        return True
+
 
 class _NoWheelComboBox(QComboBox):
     """QComboBox that passes wheel scrolling to the parent scroll area when closed."""
@@ -608,135 +637,6 @@ class _NoWheelComboBox(QComboBox):
             super().wheelEvent(event)
             return
         event.ignore()
-
-
-class TuneUpQueueRow(QWidget):
-    """Dynamic 2-column (`Mining`) or 3-column (`Tab`, `Sub-Tab`, `Item`) priority row."""
-
-    remove_requested = Signal(object)
-
-    def __init__(
-        self,
-        tab: str = "Daily",
-        item: str = "Aggressive Skill Report I",
-        sub_tab: str | None = None,
-        spend_mode: str | None = None,
-        target_mode: str = "max",
-        target_level: int = 0,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._spend_mode = spend_mode
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        self.tab_combo = _NoWheelComboBox(self)
-        self.tab_combo.addItems(list(_TUNEUP_TABS))
-        if tab in _TUNEUP_TABS:
-            self.tab_combo.setCurrentText(tab)
-        self.tab_combo.setMinimumWidth(95)
-
-        self.subtab_combo = _NoWheelComboBox(self)
-        self.subtab_combo.setMinimumWidth(110)
-
-        self.item_combo = _NoWheelComboBox(self)
-        self.item_combo.setEditable(True)
-        self.item_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        self.target_combo = _NoWheelComboBox(self)
-        self.target_combo.addItem("Max", userData="max")
-        self.target_combo.addItem("Lv N", userData="level")
-        self.target_combo.addItem("Skip", userData="skip")
-        t_idx = self.target_combo.findData(target_mode if target_mode in ("max", "level", "skip") else "max")
-        self.target_combo.setCurrentIndex(max(0, t_idx))
-        self.target_combo.setFixedWidth(68)
-
-        self.target_level_spin = QSpinBox(self)
-        self.target_level_spin.setRange(1, 99)
-        self.target_level_spin.setValue(max(1, int(target_level)) if target_level > 0 else 20)
-        self.target_level_spin.setFixedWidth(54)
-        self.target_level_spin.setVisible(self.target_combo.currentData() == "level")
-        self.target_combo.currentIndexChanged.connect(
-            lambda: self.target_level_spin.setVisible(self.target_combo.currentData() == "level")
-        )
-
-        self.remove_btn = QPushButton("×", self)
-        self.remove_btn.setObjectName("ActionSecondary")
-        self.remove_btn.setFixedWidth(30)
-        self.remove_btn.setToolTip("Remove queue entry")
-        self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self))
-
-        layout.addWidget(self.tab_combo)
-        layout.addWidget(self.subtab_combo)
-        layout.addWidget(self.item_combo, 1)
-        layout.addWidget(self.target_combo)
-        layout.addWidget(self.target_level_spin)
-        layout.addWidget(self.remove_btn)
-
-        initial_subtab = _infer_sub_tab(self.tab_combo.currentText(), item, sub_tab)
-        self._populate_subtabs(self.tab_combo.currentText(), selected_subtab=initial_subtab)
-        self._populate_items(
-            self.tab_combo.currentText(),
-            self.subtab_combo.currentText() if not self.subtab_combo.isHidden() else "",
-            selected_item=item,
-        )
-        self.tab_combo.currentTextChanged.connect(self._on_tab_changed)
-        self.subtab_combo.currentTextChanged.connect(self._on_subtab_changed)
-
-    def _on_tab_changed(self, new_tab: str) -> None:
-        self._populate_subtabs(new_tab, selected_subtab=None)
-        active_sub = self.subtab_combo.currentText() if not self.subtab_combo.isHidden() else ""
-        self._populate_items(new_tab, active_sub, selected_item=None)
-
-    def _on_subtab_changed(self, new_subtab: str) -> None:
-        self._populate_items(self.tab_combo.currentText(), new_subtab, selected_item=None)
-
-    def _populate_subtabs(self, tab: str, selected_subtab: str | None) -> None:
-        subtabs = list(_SUBTABS_BY_TAB.get(tab, ()))
-        self.subtab_combo.blockSignals(True)
-        self.subtab_combo.clear()
-        if not subtabs:
-            self.subtab_combo.setVisible(False)
-            self.subtab_combo.blockSignals(False)
-            return
-        self.subtab_combo.setVisible(True)
-        if selected_subtab and selected_subtab not in subtabs:
-            subtabs.insert(0, selected_subtab)
-        self.subtab_combo.addItems(subtabs)
-        if selected_subtab:
-            self.subtab_combo.setCurrentText(selected_subtab)
-        self.subtab_combo.blockSignals(False)
-
-    def _populate_items(self, tab: str, sub_tab: str, selected_item: str | None) -> None:
-        choices = list(_TUNEUP_ITEMS_BY_TAB_SUBTAB.get((tab, sub_tab), ()))
-        if selected_item and selected_item not in choices:
-            choices.insert(0, selected_item)
-        self.item_combo.blockSignals(True)
-        self.item_combo.clear()
-        self.item_combo.addItems(choices)
-        if selected_item:
-            self.item_combo.setCurrentText(selected_item)
-        self.item_combo.blockSignals(False)
-
-    def to_rule(self) -> TuneUpRule:
-        tab = self.tab_combo.currentText().strip() or "Daily"
-        item = self.item_combo.currentText().strip() or "Aggressive Skill Report I"
-        if not _SUBTABS_BY_TAB.get(tab):
-            sub_tab = None
-        else:
-            sub_tab = self.subtab_combo.currentText().strip() or None
-        t_mode = str(self.target_combo.currentData() or "max")
-        t_lvl = int(self.target_level_spin.value()) if t_mode == "level" else 0
-        return TuneUpRule(
-            tab=tab,
-            item=item,
-            sub_tab=sub_tab,
-            spend_mode=self._spend_mode,
-            target_mode=t_mode,
-            target_level=t_lvl,
-        )
 
 
 class MazeWorker(QThread):
@@ -799,6 +699,7 @@ class MazeWorker(QThread):
             on_debug=(lambda msg: self.log_line.emit(f"[DEBUG] {msg}")) if self.verbose else None,
             on_panel=self.panel_updated.emit,
         )
+        bridge_ctrl: DirectBridgeInputController | None = None
         try:
             hotkey_checker = self._make_combined_hotkey_checker()
             if self._runner_fn is not None:
@@ -820,15 +721,16 @@ class MazeWorker(QThread):
             else:
                 exec_mode = getattr(self.cfg.window, "execution_mode", "semi_background")
                 if exec_mode == "direct_bridge":
-                    input_ctrl = DirectBridgeInputController(
+                    bridge_ctrl = DirectBridgeInputController(
                         cooldown_sec=self.cfg.window.click_cooldown_sec,
                         mouse_down_ms=self.cfg.window.mouse_down_ms,
                         canonical_size=self.cfg.window.canonical_size,
                         bridge_url=self.cfg.window.bridge_url,
                         timeout_sec=self.cfg.window.bridge_timeout_sec,
                     )
+                    input_ctrl = bridge_ctrl
                     try:
-                        input_ctrl.apply_battle_config(
+                        bridge_ctrl.apply_battle_config(
                             self.cfg.window.bypass_skip_lock,
                             self.cfg.window.battle_time_scale,
                         )
@@ -896,6 +798,11 @@ class MazeWorker(QThread):
             logger.status(f"Worker stopped with error: {exc}")
             self.run_failed.emit(str(exc))
         finally:
+            if bridge_ctrl is not None:
+                try:
+                    bridge_ctrl.apply_battle_config(self.cfg.window.bypass_skip_lock, 1.0)
+                except Exception:
+                    pass
             logger.close()
 
 
@@ -953,6 +860,15 @@ class MainWindow(QMainWindow):
 
         outer.addWidget(self._build_header_bar())
 
+        self._solver_db = None
+        self._solver_db_error = ""
+        try:
+            from muvluv_assist.data.master_db import load_master_db
+
+            self._solver_db = load_master_db(out_cache_path=self.log_dir / "master_cache" / "master_db.json")
+        except Exception as exc:
+            self._solver_db_error = str(exc)
+
         body = QHBoxLayout()
         body.setSpacing(10)
         body.addWidget(self._build_nav_panel())
@@ -982,6 +898,7 @@ class MainWindow(QMainWindow):
         self.size_grip = QSizeGrip(self.glass_container)
         self.size_grip.setFixedSize(16, 16)
         self.size_grip.setStyleSheet("background: transparent;")
+        self._update_start_button_for_tab(self.stack.currentIndex())
 
     def _position_mascot(self) -> None:
         if hasattr(self, "size_grip"):
@@ -1193,7 +1110,7 @@ class MainWindow(QMainWindow):
         tower_layout.addWidget(self.sim_tower_combo, 1)
         layout.addWidget(tower_box)
 
-        run_box = QGroupBox("Run & Defeat Policy", content)
+        run_box = QGroupBox("Run && Defeat Policy", content)
         run_layout = QVBoxLayout(run_box)
         self.sim_auto_run_check = QCheckBox(
             "Auto Run (advance stages continuously)", run_box
@@ -1426,7 +1343,6 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(10)
 
-        self._solver_db = None
         self._solver_roster: dict[int, RosterEntry] = {}
         self._solver_roster_path = self.config_path.parent / "roster.yaml"
         self._solver_rows: list[tuple[int, int, str, QWidget, QCheckBox, QSpinBox, _NoWheelComboBox]] = []
@@ -1436,14 +1352,16 @@ class MainWindow(QMainWindow):
         self.solver_status_lbl.setStyleSheet("color: #354759; font-size: 11px;")
         layout.addWidget(self.solver_status_lbl)
 
-        try:
-            self._solver_db = load_master_db(out_cache_path=self.log_dir / "master_cache" / "master_db.json")
-            self._solver_roster = load_roster(self._solver_roster_path, self._solver_db)
-            self.solver_status_lbl.setText(
-                f"MasterDB loaded ({len(self._solver_db.tables.get('CharacterMaster', []))} units)."
-            )
-        except Exception as exc:
-            self.solver_status_lbl.setText(f"Offline MasterDB unavailable: {exc}")
+        if self._solver_db is not None:
+            try:
+                self._solver_roster = load_roster(self._solver_roster_path, self._solver_db)
+                self.solver_status_lbl.setText(
+                    f"MasterDB loaded ({len(self._solver_db.tables.get('CharacterMaster', []))} units)."
+                )
+            except Exception as exc:
+                self.solver_status_lbl.setText(f"Offline MasterDB unavailable: {exc}")
+        else:
+            self.solver_status_lbl.setText(f"Offline MasterDB unavailable: {self._solver_db_error}")
 
         # --- My Roster ---
         roster_box = QGroupBox("My Roster", content)
@@ -1614,14 +1532,29 @@ class MainWindow(QMainWindow):
             bridge_url=self.cfg.window.bridge_url,
             timeout_sec=self.cfg.window.bridge_timeout_sec,
         )
-        chars = ctrl.get_roster()
-        if chars is None:
-            QMessageBox.warning(
-                self,
-                "Sync Roster Failed",
-                f"Direct Bridge is not reachable at {self.cfg.window.bridge_url}/roster.",
-            )
-            return
+        info = ctrl.get_roster_info() if hasattr(ctrl, "get_roster_info") else None
+        if info is None:
+            chars = ctrl.get_roster()
+            if chars is None:
+                QMessageBox.warning(
+                    self,
+                    "Sync Roster Failed",
+                    f"Direct Bridge is not reachable at {self.cfg.window.bridge_url}/roster.",
+                )
+                return
+        else:
+            chars = info.get("characters")
+            if not isinstance(chars, list) or len(chars) == 0:
+                msg = (
+                    f"Connected to Direct Bridge, but 0 units were returned "
+                    f"(memory_db_ready={info.get('memory_db_ready')}, "
+                    f"table_count={info.get('table_count')}, "
+                    f"debug={info.get('debug') or info.get('error')})."
+                )
+                self.append_log(f"[WARN] {msg}")
+                QMessageBox.information(self, "Sync Roster", msg)
+                return
+
         count = sync_roster_from_bridge(self._solver_roster, chars, self._solver_roster_path)
         for cid, _attr, _disp, _w, chk, lv_spin, rar_cb in self._solver_rows:
             e = self._solver_roster.get(cid)
@@ -1780,8 +1713,29 @@ class MainWindow(QMainWindow):
         relic_box = QGroupBox("Relic", content)
         relic_layout = QVBoxLayout(relic_box)
         relic_layout.addWidget(QLabel("Priority", relic_box))
-        self.relic_editor = PriorityListEditor([], relic_box)
+        self.relic_editor = PriorityListEditor([], relic_box, removable=True)
         relic_layout.addWidget(self.relic_editor)
+
+        relic_add_row = QHBoxLayout()
+        relic_add_row.setSpacing(6)
+        self.relic_search_combo = _NoWheelComboBox(relic_box)
+        self.relic_search_combo.setEditable(True)
+        self.relic_search_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        if self.relic_search_combo.lineEdit() is not None:
+            self.relic_search_combo.lineEdit().setPlaceholderText("Search & add relic...")
+            self.relic_search_combo.lineEdit().returnPressed.connect(self._add_selected_relic)
+        completer = QCompleter(self.relic_search_combo.model(), self.relic_search_combo)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.relic_search_combo.setCompleter(completer)
+        self.relic_add_btn = QPushButton("+", relic_box)
+        self.relic_add_btn.setObjectName("ActionPrimary")
+        self.relic_add_btn.setFixedWidth(34)
+        self.relic_add_btn.clicked.connect(self._add_selected_relic)
+        relic_add_row.addWidget(self.relic_search_combo, 1)
+        relic_add_row.addWidget(self.relic_add_btn)
+        relic_layout.addLayout(relic_add_row)
+        self._populate_relic_picker()
 
         # Route Card
         route_box = QGroupBox("Route", content)
@@ -1900,12 +1854,13 @@ class MainWindow(QMainWindow):
         self.dry_run_check = QCheckBox("Dry Run (no clicks)", panel)
         layout.addWidget(self.dry_run_check)
 
-        btn_row1 = QHBoxLayout()
-        btn_row1.setSpacing(6)
         self.start_btn = QPushButton("Start", panel)
         self.start_btn.setObjectName("ActionPrimary")
         self.start_btn.clicked.connect(self.start_runner)
+        layout.addWidget(self.start_btn)
 
+        btn_row1 = QHBoxLayout()
+        btn_row1.setSpacing(6)
         self.pause_btn = QPushButton("Pause (F8)", panel)
         self.pause_btn.setObjectName("ActionSecondary")
         self.pause_btn.setEnabled(False)
@@ -1916,15 +1871,9 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_runner)
 
-        btn_row1.addWidget(self.start_btn)
         btn_row1.addWidget(self.pause_btn)
         btn_row1.addWidget(self.stop_btn)
         layout.addLayout(btn_row1)
-
-        self.save_btn = QPushButton("Save Config", panel)
-        self.save_btn.setObjectName("ActionSecondary")
-        self.save_btn.clicked.connect(self.save_current_config)
-        layout.addWidget(self.save_btn)
 
         return panel
 
@@ -1948,35 +1897,6 @@ class MainWindow(QMainWindow):
             self.start_btn.setToolTip("Switch to Maze Dive or Simulation to start")
             self.start_btn.setEnabled(False)
 
-    def _clear_tuneup_rows(self) -> None:
-        for row in self.tuneup_rows:
-            self.tuneup_rows_container.removeWidget(row)
-            row.deleteLater()
-        self.tuneup_rows.clear()
-
-    def _add_tuneup_row(
-        self,
-        tab: str = "Daily",
-        item: str = "Aggressive Skill Report I",
-        sub_tab: str | None = None,
-        spend_mode: str | None = None,
-        target_mode: str = "max",
-        target_level: int = 0,
-    ) -> TuneUpQueueRow:
-        row = TuneUpQueueRow(
-            tab=tab,
-            item=item,
-            sub_tab=sub_tab,
-            spend_mode=spend_mode,
-            target_mode=target_mode,
-            target_level=target_level,
-            parent=self,
-        )
-        row.remove_requested.connect(self._remove_tuneup_row)
-        self.tuneup_rows.append(row)
-        self.tuneup_rows_container.addWidget(row)
-        return row
-
     def _reset_tuneup_tracker(self) -> None:
         TuneUpTracker.load(Path(self.cfg.tune_up.tracker_path)).reset()
         self._refresh_tuneup_items()
@@ -1985,43 +1905,64 @@ class MainWindow(QMainWindow):
     def _populate_relic_picker(self) -> None:
         import re
 
-        self.relic_picker_combo.clear()
+        self.relic_search_combo.clear()
         db = getattr(self, "_solver_db", None)
-        seen: set[str] = set()
+        relics: dict[str, str] = {}
         if db is not None:
             for row in db.tables.get("MazeRelicMaster", []):
-                name = str(row.get("Name") or "").strip()
-                if not name or name in seen:
+                names_val = row.get("Names")
+                name = ""
+                if isinstance(names_val, dict):
+                    for v in names_val.values():
+                        s = str(v or "").strip()
+                        if s:
+                            name = s
+                            break
+                if not name:
+                    name = str(row.get("Name") or "").strip()
+                if not name or name in relics:
                     continue
-                seen.add(name)
-                raw_desc = str(row.get("Description") or row.get("Descriptions") or "")
+
+                raw_desc = ""
+                descs_val = row.get("Descriptions")
+                if isinstance(descs_val, dict):
+                    def _rarity_key(k: object) -> tuple[int, str]:
+                        ks = str(k)
+                        return (int(ks) if ks.isdigit() else -1, ks)
+
+                    for k in sorted(descs_val.keys(), key=_rarity_key, reverse=True):
+                        s = str(descs_val[k] or "").strip()
+                        if s:
+                            raw_desc = s
+                            break
+                if not raw_desc:
+                    raw_desc = str(row.get("Description") or row.get("Descriptions") or "")
                 clean_desc = re.sub(r"<[^>]+>", "", raw_desc).strip()
-                idx = self.relic_picker_combo.count()
-                self.relic_picker_combo.addItem(name)
-                if clean_desc:
-                    self.relic_picker_combo.setItemData(idx, clean_desc, Qt.ItemDataRole.ToolTipRole)
-        if not seen:
-            for name in _ALL_RELICS:
-                self.relic_picker_combo.addItem(name)
+                relics[name] = clean_desc
+
+        if relics:
+            for name in sorted(relics):
+                idx = self.relic_search_combo.count()
+                self.relic_search_combo.addItem(name)
+                if relics[name]:
+                    self.relic_search_combo.setItemData(idx, relics[name], Qt.ItemDataRole.ToolTipRole)
+        else:
+            for name in sorted(_ALL_RELICS):
+                self.relic_search_combo.addItem(name)
+        self.relic_search_combo.setCurrentIndex(-1)
+        self.relic_search_combo.clearEditText()
 
     def _add_selected_relic(self) -> None:
-        name = self.relic_picker_combo.currentText().strip()
+        name = self.relic_search_combo.currentText().strip()
         if not name:
             return
-        existing = self.relic_editor.all_labels() if hasattr(self.relic_editor, "all_labels") else [
-            self.relic_editor.list_widget.item(i).text()
-            for i in range(self.relic_editor.list_widget.count())
-        ]
-        if name in existing:
-            return
-        items = [(lbl, self.relic_editor.list_widget.item(i).checkState() == Qt.CheckState.Checked) for i, lbl in enumerate(existing)]
-        items.append((name, True))
-        self.relic_editor.set_items(items)
-
-    def _remove_selected_relic(self) -> None:
-        row = self.relic_editor.list_widget.currentRow()
-        if row >= 0:
-            self.relic_editor.list_widget.takeItem(row)
+        idx = self.relic_search_combo.findText(name)
+        tooltip = ""
+        if idx >= 0:
+            tooltip = str(self.relic_search_combo.itemData(idx, Qt.ItemDataRole.ToolTipRole) or "")
+        self.relic_editor.add_item(name, checked=True, tooltip=tooltip)
+        self.relic_search_combo.setCurrentIndex(-1)
+        self.relic_search_combo.clearEditText()
 
     def _on_tuneup_tab_selected(self, tab_name: str) -> None:
         self._active_tuneup_tab = tab_name
@@ -2111,12 +2052,6 @@ class MainWindow(QMainWindow):
             self.tuneup_area_lbl.setText(m_area.group(1))
         if m_node and m_node.group(1) != "?/?":
             self.tuneup_node_lbl.setText(m_node.group(1))
-
-    def _remove_tuneup_row(self, row: TuneUpQueueRow) -> None:
-        if row in self.tuneup_rows:
-            self.tuneup_rows.remove(row)
-            self.tuneup_rows_container.removeWidget(row)
-            row.deleteLater()
 
     def load_from_config(self, cfg: AppConfig) -> None:
         self.start_area_input.setText(
@@ -2345,15 +2280,15 @@ class MainWindow(QMainWindow):
             self.stop_btn.setEnabled(False)
 
     def _on_worker_finished(self, exit_code: int) -> None:
-        self.start_btn.setEnabled(True)
         self.pause_btn.setEnabled(False)
         self.stop_btn.setEnabled(False)
+        self._update_start_button_for_tab(self.stack.currentIndex())
         self.status_label.setText(f"IDLE | Finished (exit={exit_code})")
 
     def _on_worker_failed(self, err: str) -> None:
-        self.start_btn.setEnabled(True)
         self.pause_btn.setEnabled(False)
         self.stop_btn.setEnabled(False)
+        self._update_start_button_for_tab(self.stack.currentIndex())
         self.status_label.setText(f"ERROR | {err}")
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override

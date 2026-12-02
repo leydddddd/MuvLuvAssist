@@ -161,6 +161,9 @@ class MazeRunner:
         self._prev_bgr: np.ndarray | None = None
         self._prev_key_down: dict[int, bool] = {}
         self._last_skip_click_at: float | None = None
+        self._last_battle_at: float | None = None
+        self._tick_live_state: dict[str, Any] | None = None
+        self._relic_names_by_id: dict[int, str] | None = None
         self._last_min_hp_pct: int | None = None
         self._run_completion_pending: bool = False
         self._tuneup_done_for_run: bool = False
@@ -426,6 +429,14 @@ class MazeRunner:
         )
         return "Lobby -> Prepare"
 
+    def _enforce_battle_pacing(self) -> None:
+        min_interval = float(getattr(self.cfg.window, "min_battle_interval_sec", 0.0) or 0.0)
+        if min_interval <= 0.0 or self._last_battle_at is None:
+            return
+        remaining = min_interval - (self._monotonic() - self._last_battle_at)
+        if remaining > 0.0:
+            self._sleep(remaining)
+
     def _handle_quest_prep(
         self,
         hwnd: int,
@@ -434,8 +445,10 @@ class MazeRunner:
         self._area_adjust_steps = 0
         self._last_skip_click_at = None
         self._last_min_hp_pct = None
+        self._enforce_battle_pacing()
         if not self._click(hwnd, PREP_EXPLORE_PT, client_size):
             return "WAIT"
+        self._last_battle_at = self._monotonic()
         self.logger.status(
             f"[Run #{self.run_num} | Area {self._area_str()}] Quest Preparation -> clicking Explore"
         )
@@ -453,13 +466,28 @@ class MazeRunner:
                 self._last_skip_click_at is None
                 or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
             )
-            if ready and self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
-                self._last_skip_click_at = now
-                self._combat_wait_logged = False
-                self.logger.status(
-                    f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> clicked SKIP"
-                )
-                return "Combat -> SKIP"
+            if ready:
+                if getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
+                    self.input_ctrl, "trigger_battle_skip"
+                ):
+                    try:
+                        res = self.input_ctrl.trigger_battle_skip()
+                        if isinstance(res, dict) and res.get("skipped"):
+                            self._last_skip_click_at = now
+                            self._combat_wait_logged = False
+                            self.logger.status(
+                                f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> skipped via Direct Bridge"
+                            )
+                            return "Combat -> SKIP"
+                    except Exception:
+                        pass
+                if self._click(hwnd, COMBAT_SKIP_BOX.center, client_size):
+                    self._last_skip_click_at = now
+                    self._combat_wait_logged = False
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()}] Combat -> clicked SKIP"
+                    )
+                    return "Combat -> SKIP"
             self.logger.debug(
                 f"[Run #{self.run_num}] Combat SKIP cooldown active -> waiting"
             )
@@ -479,6 +507,7 @@ class MazeRunner:
         client_size: tuple[int, int],
     ) -> str:
         self._last_skip_click_at = None
+        self._last_battle_at = self._monotonic()
         if not has_pink_cta_bottom_right(bgr):
             return "WAIT"
         if not self._click(hwnd, _NEXT_CTA_PT, client_size):
@@ -508,12 +537,47 @@ class MazeRunner:
         )
         return "Defeat -> retry"
 
+    def _resolve_relic_name(self, relic_id: int) -> str | None:
+        if self._relic_names_by_id is None:
+            self._relic_names_by_id = {}
+            try:
+                from muvluv_assist.data.master_db import load_master_db
+
+                db = load_master_db()
+                for row in db.tables.get("MazeRelicMaster", []):
+                    rid = row.get("Id")
+                    name = str(row.get("Name") or "").strip()
+                    if rid is not None and name:
+                        self._relic_names_by_id[int(rid)] = name
+            except Exception:
+                pass
+        return self._relic_names_by_id.get(int(relic_id))
+
     def _handle_select_relic(
         self,
         bgr: np.ndarray,
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
+        from muvluv_assist.vision.roi import RELIC_CARD_BOXES
+
+        live_relic_ids = (self._tick_live_state or {}).get("maze", {}).get("relic_ids")
+        if isinstance(live_relic_ids, list) and len(live_relic_ids) == 3:
+            names = [self._resolve_relic_name(int(rid)) for rid in live_relic_ids]
+            if all(names):
+                for prio in self.cfg.relic_priority:
+                    pl = prio.lower()
+                    for idx, rname in enumerate(names):
+                        if rname and pl in rname.lower():
+                            xy = RELIC_CARD_BOXES[idx].center
+                            if not self._click(hwnd, xy, client_size):
+                                return "WAIT"
+                            desc = f"Relic card {idx + 1}: {rname} (MemoryDB)"
+                            self.logger.status(
+                                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Relic -> {desc}"
+                            )
+                            return desc
+
         xy, desc = choose_relic_card(bgr, self.ocr, self.cfg.relic_priority)
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
@@ -555,8 +619,12 @@ class MazeRunner:
             )
             return f"Route select {chosen.node_type}"
 
+        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
+            self._enforce_battle_pacing()
         if not self._click(hwnd, ROUTE_SELECT_BTN_PT, client_size):
             return "WAIT"
+        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
+            self._last_battle_at = self._monotonic()
         self.logger.status(
             f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
             f"Route confirmed -> {chosen.node_type} (min_hp={min_hp}%)"
@@ -788,6 +856,41 @@ class MazeRunner:
         )
         bgr = pil_to_bgr(rgb_img)
         obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
+        self._tick_live_state = None
+        if hasattr(self.input_ctrl, "get_state"):
+            try:
+                st = self.input_ctrl.get_state()
+                if isinstance(st, dict):
+                    self._tick_live_state = st
+                    maze_st = st.get("maze") or {}
+                    live_area = maze_st.get("area")
+                    live_ore = maze_st.get("ore")
+                    if isinstance(live_area, int) and obs.area is None:
+                        obs = ScreenObservation(
+                            state=obs.state,
+                            area=live_area,
+                            progress=obs.progress,
+                            ore=obs.ore,
+                            header_text=obs.header_text,
+                        )
+                    elif isinstance(live_area, int) and obs.state == ScreenState.LOBBY:
+                        obs = ScreenObservation(
+                            state=obs.state,
+                            area=live_area,
+                            progress=obs.progress,
+                            ore=obs.ore,
+                            header_text=obs.header_text,
+                        )
+                    if isinstance(live_ore, int):
+                        obs = ScreenObservation(
+                            state=obs.state,
+                            area=obs.area,
+                            progress=obs.progress,
+                            ore=live_ore,
+                            header_text=obs.header_text,
+                        )
+            except Exception:
+                self._tick_live_state = None
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:

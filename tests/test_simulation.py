@@ -407,3 +407,115 @@ def test_disabled_maroon_ready_button_switches_tower_without_attempts_ocr(
         assert [xy for _, xy, _ in input_ctrl.clicks] == [(70, 50)]
     finally:
         logger.close()
+
+
+def test_simulation_direct_bridge_skip_fallback_and_pacing(tmp_path: Path, ocr_engine: OcrEngine, monkeypatch):
+    import numpy as np
+    from muvluv_assist.vision.roi import COMBAT_SKIP_BOX
+
+    monkeypatch.setattr("muvluv_assist.simulation.runner.has_skip_button", lambda _b: True)
+    combat_bgr = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+    class BridgeSimInput(RecordingInput):
+        def __init__(self, skip_res):
+            super().__init__()
+            self.skip_res = skip_res
+            self.skip_calls = 0
+
+        def trigger_battle_skip(self):
+            self.skip_calls += 1
+            return self.skip_res
+
+    sleeps: list[float] = []
+    inp_ok = BridgeSimInput({"ok": True, "skipped": True})
+    logger = AssistLogger(tmp_path / "sim_bridge")
+    try:
+        runner = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(bypass_skip_lock=True, min_battle_interval_sec=4.0),
+                simulation=SimulationConfig(auto_skip=True),
+            ),
+            FakeWindowController([]),
+            inp_ok,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=sleeps.append,
+            monotonic_fn=lambda: 12.5,
+        )
+        assert runner._handle_combat(combat_bgr, 1, (1920, 1013), 12.5) == "Combat -> SKIP"
+        assert inp_ok.skip_calls == 1
+        assert inp_ok.clicks == []
+
+        runner._last_battle_at = 10.0
+        runner._enforce_battle_pacing()
+        assert sleeps == [1.5]
+    finally:
+        logger.close()
+
+    inp_fb = BridgeSimInput({"ok": True, "skipped": False})
+    logger2 = AssistLogger(tmp_path / "sim_fb")
+    try:
+        runner2 = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(bypass_skip_lock=True),
+                simulation=SimulationConfig(auto_skip=True),
+            ),
+            FakeWindowController([]),
+            inp_fb,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner2._handle_combat(combat_bgr, 1, (1920, 1013), 20.0) == "Combat -> SKIP"
+        assert inp_fb.skip_calls == 1
+        assert len(inp_fb.clicks) == 1
+        assert inp_fb.clicks[0][1] == COMBAT_SKIP_BOX.center
+    finally:
+        logger2.close()
+
+
+def test_simulation_hybrid_live_attempts_and_ocr_fallback(tmp_path: Path, ocr_engine: OcrEngine, monkeypatch):
+    import numpy as np
+    from muvluv_assist.maze.states import ScreenObservation, ScreenState
+    from muvluv_assist.vision.roi import SIM_BACK_PT, SIM_READY_CTA_PT
+
+    class LiveSimInput(RecordingInput):
+        def __init__(self, state_payload):
+            super().__init__()
+            self.state_payload = state_payload
+
+        def get_state(self):
+            return self.state_payload
+
+    blank_bgr = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    cfg = AppConfig(
+        simulation=SimulationConfig(tower="daily_then_all", stop_on_zero_attempts=True),
+    )
+    cfg.simulation.tower = "daily_then_all"
+    inp = LiveSimInput({"ok": True, "simulation": {"attempts_left": {"aggressive": 0}}})
+    logger = AssistLogger(tmp_path / "sim_live")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            FakeWindowController([]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner._tick_live_state = inp.state_payload
+        res = runner._handle_sim_stage(ScreenObservation(state=ScreenState.SIM_STAGE, area=1), blank_bgr, 1, (1920, 1013))
+        assert res == "0 attempts -> smart"
+        assert inp.clicks[0][1] == SIM_BACK_PT
+
+        # Fallback to OCR + pink CTA when live attempts_left is absent
+        monkeypatch.setattr("muvluv_assist.simulation.runner.classify_button_color", lambda _b, _box: "pink")
+        runner._tick_live_state = None
+        res2 = runner._handle_sim_stage(ScreenObservation(state=ScreenState.SIM_STAGE, area=1), blank_bgr, 1, (1920, 1013))
+        assert res2 == "Sim Stage -> Ready"
+        assert inp.clicks[-1][1] == SIM_READY_CTA_PT
+    finally:
+        logger.close()
