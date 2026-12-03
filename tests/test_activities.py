@@ -1,0 +1,582 @@
+"""Tests for Extracurricular & Idle Mining runner."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+import pytest
+
+from muvluv_assist.activities.runner import ExtracurricularRunner
+from muvluv_assist.config import AppConfig, ExtracurricularConfig, RunnerConfig, WindowConfig
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import CANONICAL_SIZE
+from tests.test_runner import FakeWindowController, RecordingInput
+
+
+@pytest.fixture(scope="module")
+def ocr_engine() -> OcrEngine:
+    return OcrEngine()
+
+
+def _make_outside_frame(badge_text: str) -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((150, 28), badge_text, fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(240, 244, 250))
+    return img
+
+
+def _make_blank_frame() -> Image.Image:
+    """High-contrast non-transition frame with no OCR text (resolved via UI graph)."""
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((400, 220, 1520, 760), fill=(240, 244, 250))
+    return img
+
+
+def _home_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "IdleActivityButton Variant",
+                "path": "ContentPanelUi/Layout/IdleActivityButtonContainer/IdleActivityButton Variant",
+                "text": "",
+                "x": 1640,
+                "y": 780,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 220,
+                "y": 953,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1158,
+                "y": 953,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _quest_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Mining",
+                "path": "GameUi/QuestTop/Container/Mining/Mining",
+                "text": "Extracurricular Activities",
+                "x": 1580,
+                "y": 784,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 220,
+                "y": 953,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1158,
+                "y": 953,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _volunteer_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "DialogCloseButton",
+                "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton",
+                "text": "",
+                "x": 1490,
+                "y": 140,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 620,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Ok Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "Collect All",
+                "x": 960,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Custom First Button",
+                "path": "Frame/UnderCenter/Buttons/Custom First Button",
+                "text": "Do All",
+                "x": 1300,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Scale Button Variant Update",
+                "path": "Body/UpperRight/UpdateContainer/Scale Button Variant Update",
+                "text": "100",
+                "x": 1360,
+                "y": 240,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _volunteer_bulk_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Ok Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "OK",
+                "x": 1120,
+                "y": 760,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 800,
+                "y": 760,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/VolunteerBulkActivityWindow/ModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _idle_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "DialogCloseButton",
+                "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton",
+                "text": "",
+                "x": 1450,
+                "y": 150,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 680,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "Receive Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Receive Button Variant",
+                "text": "Collect",
+                "x": 1240,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "TimeSaving Button Variant",
+                "path": "Body/TimeSaving Button Variant",
+                "text": "50",
+                "x": 960,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/IdleActivityWindow/IdleActivityModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _idle_reward_modal_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": _idle_ui()["buttons"]
+        + [
+            {
+                "name": "Ok Button Variant",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "OK",
+                "x": 960,
+                "y": 915,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+class ScriptedBridgeInput(RecordingInput):
+    """RecordingInput serving scripted `get_ui()` and `get_state()` snapshots."""
+
+    def __init__(
+        self,
+        ui_sequence: list[dict[str, Any]],
+        state_sequence: list[dict[str, Any]] | None = None,
+        win_ctrl: FakeWindowController | None = None,
+    ) -> None:
+        self.ui_sequence = ui_sequence
+        self.state_sequence = state_sequence
+        self.step_idx = 0
+        self.win_ctrl = win_ctrl
+        super().__init__(on_click=self._advance)
+
+    def _advance(self, _xy: tuple[int, int]) -> None:
+        if self.step_idx + 1 < len(self.ui_sequence):
+            self.step_idx += 1
+        if self.win_ctrl is not None:
+            self.win_ctrl.advance()
+
+    def get_ui(self) -> dict[str, Any]:
+        return self.ui_sequence[self.step_idx]
+
+    def get_state(self) -> dict[str, Any] | None:
+        if not self.state_sequence:
+            return None
+        idx = min(self.step_idx, len(self.state_sequence) - 1)
+        return self.state_sequence[idx]
+
+
+def test_full_extracurricular_and_idle_mining_sequence_and_gem_safety(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    ui_seq = [
+        _home_ui(),
+        _quest_ui(),
+        _volunteer_ui(),
+        _volunteer_ui(),
+        _volunteer_bulk_ui(),
+        _volunteer_ui(),
+        _quest_ui(),
+        _home_ui(),
+        _idle_ui(),
+        _idle_reward_modal_ui(),
+        _idle_ui(),
+    ]
+    frames = [_make_blank_frame() for _ in ui_seq]
+    win_ctrl = FakeWindowController(frames)
+    inp = ScriptedBridgeInput(
+        ui_seq,
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 2, "doing_count": 0, "unset_count": 2},
+                "mining": {"current_level": 12, "point": 500, "today_skip_count": 0},
+            }
+        ],
+        win_ctrl=win_ctrl,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(
+            enabled=True,
+            collect_all=True,
+            do_all=True,
+            allow_gem_refresh=False,
+            idle_mining_collect=True,
+            allow_gem_time_saving=False,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=20)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 1}
+        assert runner.done_extracurricular is True
+        assert runner.done_idle is True
+        assert runner.stopped is True
+
+        expected_clicks = [
+            (1158, 953),  # Home -> QuestButton
+            (1580, 784),  # Quest -> Mining (Extracurricular)
+            (960, 870),   # VolunteerWindow -> Collect All
+            (1300, 870),  # VolunteerWindow -> Do All
+            (1120, 760),  # VolunteerBulkActivityWindow -> OK
+            (620, 870),   # VolunteerWindow -> Close
+            (220, 953),   # Quest -> HomeButton
+            (1640, 780),  # Home -> IdleActivityButton Variant
+            (1240, 840),  # IdleActivityWindow -> Collect
+            (960, 915),   # RewardModalWindow -> OK
+            (680, 840),   # IdleActivityWindow -> Close
+        ]
+        assert inp.canonical_points == expected_clicks
+
+        # Gem safety: paid refresh ("100") and time-saving ("50") must NEVER be clicked
+        assert (1360, 240) not in inp.canonical_points
+        assert (960, 840) not in inp.canonical_points
+
+        status_log = (tmp_path / "logs" / "status.log").read_text(encoding="utf-8")
+        assert "[UI]" in status_log or "[MemoryDB/UI]" in status_log
+    finally:
+        logger.close()
+
+
+def test_memorydb_fast_path_skips_from_hub_and_volunteer_window(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # Subcase A: starting on Quest Hub with done_count==0 and unset_count==0 skips straight to Home/Idle
+    ui_hub = [_quest_ui(), _home_ui(), _idle_ui(), _idle_ui()]
+    win_a = FakeWindowController([_make_blank_frame() for _ in ui_hub])
+    inp_a = ScriptedBridgeInput(
+        ui_hub,
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 0, "doing_count": 3, "unset_count": 0},
+                "mining": {"current_level": 10, "point": 120, "today_skip_count": 0},
+            }
+        ],
+        win_ctrl=win_a,
+    )
+    logger_a = AssistLogger(tmp_path / "logs_a")
+    try:
+        runner_a = ExtracurricularRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_a,
+            inp_a,
+            ocr_engine,
+            logger_a,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary_a = runner_a.run(max_steps=10)
+        assert summary_a == {"collected": 0, "dispatched": 0, "idle_collected": 1}
+        assert runner_a.done_extracurricular is True
+        assert runner_a.done_idle is True
+        # Never clicked Mining (1580, 784) or any Volunteer buttons
+        assert inp_a.canonical_points == [
+            (220, 953),   # Quest -> HomeButton
+            (1640, 780),  # Home -> IdleActivityButton Variant
+            (1240, 840),  # Idle -> Collect
+            (680, 840),   # Idle -> Close
+        ]
+        log_a = (tmp_path / "logs_a" / "status.log").read_text(encoding="utf-8")
+        assert "[MemoryDB]" in log_a
+    finally:
+        logger_a.close()
+
+    # Subcase B: starting inside VolunteerWindow with done_count==0 and unset_count==0 closes immediately
+    ui_vol = [_volunteer_ui()]
+    win_b = FakeWindowController([_make_blank_frame()])
+    inp_b = ScriptedBridgeInput(
+        ui_vol,
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 0, "doing_count": 3, "unset_count": 0},
+            }
+        ],
+        win_ctrl=win_b,
+    )
+    cfg_b = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger_b = AssistLogger(tmp_path / "logs_b")
+    try:
+        runner_b = ExtracurricularRunner(
+            cfg_b,
+            win_b,
+            inp_b,
+            ocr_engine,
+            logger_b,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary_b = runner_b.run(max_steps=10)
+        assert summary_b == {"collected": 0, "dispatched": 0, "idle_collected": 0}
+        assert runner_b.done_extracurricular is True
+        assert runner_b.done_idle is True
+        assert runner_b.stopped is True
+        # Clicked Close (620, 870) directly without Collect All (960, 870) or Do All (1300, 870)
+        assert inp_b.canonical_points == [(620, 870)]
+    finally:
+        logger_b.close()
+
+
+def test_ocr_fallback_without_bridge_and_disabled_toggles(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # Pure OCR frames without get_ui() or get_state() for Extracurricular flow
+    frames = [
+        _make_outside_frame("Home"),
+        _make_outside_frame("Quest"),
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+    ]
+    win_ctrl = FakeWindowController(frames)
+    inp = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger = AssistLogger(tmp_path / "logs_ocr")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=10)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert inp.canonical_points == [
+            (1147, 946),  # Quest tab fallback
+            (1580, 784),  # Quest -> Mining fallback
+            (1294, 915),  # Volunteer Collect All fallback
+            (960, 915),   # Volunteer Do All fallback
+            (1127, 915),  # Bulk OK fallback
+            (626, 915),   # Volunteer Close fallback
+        ]
+        log_ocr = (tmp_path / "logs_ocr" / "status.log").read_text(encoding="utf-8")
+        assert "[OCR]" in log_ocr
+    finally:
+        logger.close()
+
+    # Both disabled -> stops immediately with zero clicks
+    logger2 = AssistLogger(tmp_path / "logs_off")
+    try:
+        inp2 = RecordingInput()
+        runner2 = ExtracurricularRunner(
+            AppConfig(
+                extracurricular=ExtracurricularConfig(
+                    enabled=False, idle_mining_collect=False
+                )
+            ),
+            FakeWindowController([_make_blank_frame()]),
+            inp2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner2.run(max_steps=5) == {"collected": 0, "dispatched": 0, "idle_collected": 0}
+        assert runner2.stopped is True
+        assert inp2.canonical_points == []
+    finally:
+        logger2.close()
+
+
+def test_hotkeys_and_25x_stall_protection(tmp_path: Path, ocr_engine: OcrEngine):
+    # F8 pause/resume and F9 stop
+    win_hk = FakeWindowController([_make_blank_frame()] * 5)
+    inp_hk = ScriptedBridgeInput([_home_ui()], win_ctrl=None)
+    keys = {"f8": True, "f9": False}
+    cfg_hk = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        runner=RunnerConfig(pause_hotkey="F8", stop_hotkey="F9"),
+    )
+    logger_hk = AssistLogger(tmp_path / "logs_hk")
+    try:
+        runner_hk = ExtracurricularRunner(
+            cfg_hk,
+            win_hk,
+            inp_hk,
+            ocr_engine,
+            logger_hk,
+            hotkey_checker=lambda vk: keys["f8"] if vk == 0x77 else keys["f9"],
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_hk.step_once() == "PAUSED"
+        assert runner_hk.paused is True
+        keys["f8"] = False
+        assert runner_hk.step_once() == "PAUSED"
+        keys["f9"] = True
+        assert runner_hk.step_once() == "STOP"
+        assert runner_hk.stopped is True
+    finally:
+        logger_hk.close()
+
+    # 25x repeat-action stall guard
+    win_stuck = FakeWindowController([_make_blank_frame()] * 30)
+    inp_stuck = ScriptedBridgeInput([_home_ui()])
+    logger_stuck = AssistLogger(tmp_path / "logs_stuck")
+    try:
+        runner_stuck = ExtracurricularRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_stuck,
+            inp_stuck,
+            ocr_engine,
+            logger_stuck,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner_stuck.run(max_steps=30)
+        assert runner_stuck.stopped is True
+        assert summary == {"collected": 0, "dispatched": 0, "idle_collected": 0}
+        assert len(inp_stuck.canonical_points) == 25
+        assert list((tmp_path / "logs_stuck" / "stalls").glob("*.png"))
+    finally:
+        logger_stuck.close()
