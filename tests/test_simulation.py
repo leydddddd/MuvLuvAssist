@@ -519,3 +519,142 @@ def test_simulation_hybrid_live_attempts_and_ocr_fallback(tmp_path: Path, ocr_en
         assert inp.clicks[-1][1] == SIM_READY_CTA_PT
     finally:
         logger.close()
+
+
+def test_simulation_ui_graph_and_memorydb_tower_pathing(tmp_path: Path, ocr_engine: OcrEngine):
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    sim_hub_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {"name": "Button Variant Attribute Shy", "path": "ShyButtonContainer/Shy/Button Variant Attribute Shy", "text": "11", "x": 525, "y": 782, "interactable": True},
+            {"name": "Button Variant Attribute Cute", "path": "CuteButtonContainer/Cute/Button Variant Attribute Cute", "text": "12", "x": 1395, "y": 782, "interactable": True},
+            {"name": "Button Variant Attribute Smart", "path": "SmartButtonContainer/Smart/Button Variant Attribute Smart", "text": "11", "x": 1395, "y": 602, "interactable": True},
+            {"name": "Button Variant Attribute Aggressive", "path": "AggressiveButtonContainer/Aggressive/Button Variant Attribute Aggressive", "text": "11", "x": 525, "y": 602, "interactable": True},
+            {"name": "Button Variant Attribute All", "path": "AllButtonContainer/All/Button Variant Attribute All", "text": "76", "x": 960, "y": 358, "interactable": True},
+        ],
+    }
+    state_payload = {
+        "ok": True,
+        "in_battle": False,
+        "simulation": {
+            "attempts_left": {"aggressive": 3, "smart": 3, "shy": 0, "cute": 2},
+            "towers": {
+                "aggressive": {"current_stage": 11, "attempts_left": 3, "is_open_today": False},
+                "smart": {"current_stage": 11, "attempts_left": 3, "is_open_today": False},
+                "shy": {"current_stage": 11, "attempts_left": 0, "is_open_today": True},
+                "cute": {"current_stage": 12, "attempts_left": 2, "is_open_today": True},
+                "all_attributes": {"current_stage": 76, "attempts_left": None, "is_open_today": True},
+            },
+        },
+    }
+
+    hub_match = resolve_ui_graph(sim_hub_ui, state_payload)
+    assert hub_match.state == ScreenState.SIM_HUB
+    assert hub_match.buttons["sim_tower_cute"] == (1395, 782)
+    assert hub_match.metadata["sim_tower_stages"]["cute"] == 12
+
+    # AutoPartyWindow modal has DialogCloseButton, must resolve as QUEST_PREP (NOT PROMO_POPUP)
+    auto_party_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {"name": "CheckBoxButton", "path": "SafeArea/GameUi/AutoPartyWindow/Memory/CheckBoxButton", "text": "", "x": 716, "y": 685, "interactable": True},
+            {"name": "Scale Button", "path": "Body (1)/IconContainer/Image (1)/Scale Button", "text": "", "x": 754, "y": 507, "interactable": True},
+            {"name": "Cancel Button Variant", "path": "Frame/UnderCenter/Buttons/Cancel Button Variant", "text": "Cancel", "x": 960, "y": 771, "interactable": True},
+            {"name": "DialogCloseButton", "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton", "text": "", "x": 1397, "y": 229, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/AutoPartyWindow/AutoPartyModalFrame/BackGround", "text": "", "x": 960, "y": 507, "interactable": True},
+            {"name": "Sortie Scale Button", "path": "Footer/Buttons/Sortie Button Container/Sortie Scale Button", "text": "Deploy", "x": 1694, "y": 957, "interactable": True},
+        ],
+    }
+    auto_match = resolve_ui_graph(auto_party_ui, {"in_battle": False})
+    assert auto_match.state == ScreenState.QUEST_PREP
+    assert auto_match.buttons["auto_attack"] == (754, 507)
+    assert auto_match.buttons["sim_deploy"] == (1694, 957)
+
+    # Empty-text Skip Button & Result Navigation
+    battle_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {"name": "Skip Button", "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button", "text": "", "x": 1807, "y": 94, "interactable": True},
+        ],
+    }
+    assert resolve_ui_graph(battle_ui, {"in_battle": True}).state == ScreenState.COMBAT
+    assert resolve_ui_graph(battle_ui, {"in_battle": True}).buttons["skip"] == (1807, 94)
+
+    result_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {"name": "Skip Button", "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button", "text": "", "x": 1807, "y": 94, "interactable": True},
+            {"name": "Home Button", "path": "Safe Area/Center Anchor/Result Navigation/Home Button", "text": "Home", "x": 238, "y": 943, "interactable": True},
+            {"name": "Next Button", "path": "Safe Area/Center Anchor/Result Navigation/Next Button", "text": "Next", "x": 1682, "y": 943, "interactable": True},
+        ],
+    }
+    res_match = resolve_ui_graph(result_ui, {"in_battle": True})
+    assert res_match.state is None
+    assert res_match.buttons["next"] == (1682, 943)
+    assert res_match.buttons["result_home"] == (238, 943)
+
+    class MemorySimInput(RecordingInput):
+        def get_state(self):
+            return state_payload
+
+        def get_ui(self):
+            return sim_hub_ui
+
+    inp = MemorySimInput()
+    logger = AssistLogger(tmp_path / "sim_memdb")
+    try:
+        runner = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                simulation=SimulationConfig(tower="daily_then_all", stop_on_zero_attempts=True),
+            ),
+            FakeWindowController([_make_sim_hub_frame()]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Sim Hub -> cute"
+        assert runner.active_tower == "cute"
+        assert runner.current_stage == 12
+        assert inp.clicks[0][1] == (1395, 782)
+        status_text = (tmp_path / "sim_memdb" / "status.log").read_text(encoding="utf-8")
+        assert "[MemoryDB] aggressive closed today -> skipping to smart" in status_text
+        assert "[MemoryDB] shy 0 attempts left today -> skipping to cute" in status_text
+        assert "[MemoryDB/UI] Battle Simulation Hub -> cute (Stage 12)" in status_text
+    finally:
+        logger.close()
+
+    # Fallback: without MemoryDB is_open_today flags, repeated unopened clicks advance daily_then_all
+    class UnopenedTowerInput(RecordingInput):
+        def get_ui(self):
+            return sim_hub_ui
+
+    inp2 = UnopenedTowerInput()
+    logger2 = AssistLogger(tmp_path / "sim_unopened")
+    try:
+        r2 = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                simulation=SimulationConfig(tower="daily_then_all", stop_on_zero_attempts=True),
+            ),
+            FakeWindowController([_make_sim_hub_frame()] * 4),
+            inp2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert r2.step_once() == "Sim Hub -> aggressive"
+        assert r2.step_once() == "Sim Hub -> aggressive"
+        assert r2.step_once() == "Sim Hub -> smart"
+        assert r2.active_tower == "smart"
+    finally:
+        logger2.close()
