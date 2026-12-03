@@ -16,6 +16,7 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner
 from muvluv_assist.maze.states import ScreenState, classify_screen
 from muvluv_assist.maze.tuneup import TuneUpSpender, _detect_active_tab
+from muvluv_assist.paths import default_config_path, default_log_dir
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import Box, crop_canonical, pil_to_bgr
 from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController, InputController
@@ -279,26 +280,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--capture-dir",
         type=Path,
-        default=Path("logs/mcp_captures"),
+        default=None,
         help="Directory for captured PNGs (default: logs/mcp_captures)",
     )
     parser.add_argument(
         "--log-dir",
         type=Path,
-        default=Path("logs"),
+        default=None,
         help="Directory for logs (default: logs)",
     )
     args = parser.parse_args(argv)
 
+    default_cfg = default_config_path()
     cfg = (
         load_config(args.config)
         if args.config is not None
-        else (load_config(Path("config.yaml")) if Path("config.yaml").is_file() else AppConfig())
+        else (load_config(default_cfg) if default_cfg.is_file() else AppConfig())
     )
+    log_dir = args.log_dir if args.log_dir is not None else default_log_dir()
+    capture_dir = args.capture_dir if args.capture_dir is not None else (log_dir / "mcp_captures")
     bridge = MuvLuvDesktopBridge(
         cfg,
-        capture_dir=args.capture_dir,
-        log_dir=args.log_dir,
+        capture_dir=capture_dir,
+        log_dir=log_dir,
     )
     server = create_mcp_server(bridge)
     print(f"Starting muvluv-desktop MCP server at http://{args.host}:{args.port}/mcp")

@@ -312,3 +312,63 @@ def test_ui_simulation_tab_round_trip(tmp_path: Path):
         assert win.sim_equip_memory_check.isChecked() is True
     finally:
         win.close()
+
+
+def test_ui_relic_search_picker_add_and_remove(tmp_path: Path):
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert hasattr(win, "relic_search_combo")
+        assert hasattr(win, "relic_add_btn")
+        assert hasattr(win.relic_editor, "remove_btn")
+        assert win.relic_search_combo.count() > 0
+
+        initial_count = win.relic_editor.list_widget.count()
+        new_relic = "Test Custom Relic"
+        win.relic_search_combo.setEditText(new_relic)
+        win.relic_add_btn.click()
+
+        assert win.relic_editor.list_widget.count() == initial_count + 1
+        assert win.relic_editor.list_widget.item(initial_count).text() == new_relic
+        assert win.relic_search_combo.currentText() == ""
+
+        # Deduplicate: adding same relic again does not duplicate
+        win.relic_search_combo.setEditText(new_relic)
+        win.relic_add_btn.click()
+        assert win.relic_editor.list_widget.count() == initial_count + 1
+
+        # Remove via PriorityListEditor's × button
+        win.relic_editor.list_widget.setCurrentRow(initial_count)
+        win.relic_editor.remove_btn.click()
+        assert win.relic_editor.list_widget.count() == initial_count
+    finally:
+        win.close()
+
+
+def test_ui_relic_picker_parses_master_db_dicts(tmp_path: Path):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win._solver_db = SimpleNamespace(
+            tables={
+                "MazeRelicMaster": [
+                    {
+                        "Names": {"2": "Vital Core"},
+                        "Descriptions": {"2": "<color=#27D327>Heal 4%</color>", "3": "<color=#27D327>Heal 8%</color>"},
+                    }
+                ]
+            }
+        )
+        win._populate_relic_picker()
+        assert win.relic_search_combo.count() == 1
+        assert win.relic_search_combo.itemText(0) == "Vital Core"
+        assert win.relic_search_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == "Heal 8%"
+    finally:
+        win.close()

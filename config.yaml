@@ -10,9 +10,18 @@ window:
   pre_click_settle_ms: 15
   post_click_settle_ms: 15
   dry_run: false
+  execution_mode: direct_bridge
+  force_client_size: null
+  idle_defer_ms: 350
+  idle_max_wait_ms: 1500
+  bridge_url: http://127.0.0.1:8766
+  bridge_timeout_sec: 1.5
+  bypass_skip_lock: true
+  battle_time_scale: 2.0
+  min_battle_interval_sec: 1.0
 start_area:
-  mode: fixed
-  target_area: 20
+  mode: progression
+  target_area: 56
 combat:
   auto_skip: true
   skip_retry_sec: 1.5
@@ -21,11 +30,11 @@ route:
   priority:
   - BATTLE
   - RISKY_BATTLE
-  - SHOP
   - REST
+  - BOSS_BATTLE
   - EVENT
   - SUPPORT
-  - BOSS_BATTLE
+  - SHOP
   rest_hp_threshold: 60
 relic_priority:
 - Double Strike
@@ -56,54 +65,285 @@ tune_up:
   multiple_label: x10
   maximal_label: Max
   step_down_to_x1: true
+  sweep_type_gear_fallback: true
+  use_tracker: true
+  tracker_path: tuneup_state.json
   max_clicks_per_item: 25
   priority_queue:
   - tab: Daily
     item: Aggressive Skill Report I
     sub_tab: Skill Report I
+    spend_mode: multiple
+    target_mode: max
+    target_level: 0
+  - tab: Daily
+    item: Smart Skill Report I
+    sub_tab: Skill Report I
+    spend_mode: multiple
+    target_mode: max
+    target_level: 0
+  - tab: Daily
+    item: Shy Skill Report I
+    sub_tab: Skill Report I
     spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Cute Skill Report I
+    sub_tab: Skill Report I
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Comical Skill Report I
+    sub_tab: Skill Report I
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Clever Skill Report I
+    sub_tab: Skill Report I
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Aggressive Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: multiple
+    target_mode: max
+    target_level: 0
+  - tab: Daily
+    item: Smart Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: multiple
+    target_mode: max
+    target_level: 0
+  - tab: Daily
+    item: Shy Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Cute Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Comical Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Clever Skill Report II
+    sub_tab: Skill Report II
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Disk
+    sub_tab: Disk
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
+  - tab: Daily
+    item: Unit
+    sub_tab: Unit
+    spend_mode: null
+    target_mode: skip
+    target_level: 0
   - tab: Mining
     item: Mining Rate (Funds)
     sub_tab: null
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Mining
+    item: Mining Rate (Training Report)
+    sub_tab: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Mining
     item: Mining Rate (Technical Report)
     sub_tab: null
-    spend_mode: null
-  - tab: Mining
-    item: Mining Rate (Funds)
-    sub_tab: null
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - HP
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Artifacts
     item: Artifact - ATK
     sub_tab: Physical
-    spend_mode: null
-  - tab: Type Gear
-    item: Phys. Type Actuator
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - DEF
     sub_tab: Physical
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - AS
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - CRT
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - HP
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - ATK
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - DEF
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - AS
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - CRT
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - HP
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - ATK
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - DEF
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - AS
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Artifacts
+    item: Artifact - CRT
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Type Gear
     item: Phys. Type Sensor
     sub_tab: Physical
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Type Gear
-    item: EN Type Actuator
-    sub_tab: EN
-    spend_mode: null
+    item: Phys. Type Actuator
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: Phys. Type Battery
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: Phys. Type Jet Engine
+    sub_tab: Physical
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Type Gear
     item: EN Type Sensor
     sub_tab: EN
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Type Gear
-    item: Agile Type Actuator
-    sub_tab: Agile
-    spend_mode: null
+    item: EN Type Actuator
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: EN Type Battery
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: EN Type Jet Engine
+    sub_tab: EN
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
   - tab: Type Gear
     item: Agile Type Sensor
     sub_tab: Agile
-    spend_mode: null
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: Agile Type Actuator
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: Agile Type Battery
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
+  - tab: Type Gear
+    item: Agile Type Jet Engine
+    sub_tab: Agile
+    spend_mode: maximal
+    target_mode: max
+    target_level: 0
 runner:
   pause_hotkey: F8
   stop_hotkey: F9
   stall_timeout_sec: 60.0
   max_runs: 0
+simulation:
+  tower: daily_then_all
+  auto_run: true
+  auto_skip: true
+  max_defeat_retries: 3
+  auto_formation: attack
+  equip_memory: true
+  stop_on_zero_attempts: true

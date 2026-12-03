@@ -13,6 +13,7 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner
 from muvluv_assist.maze.states import classify_screen
 from muvluv_assist.maze.tuneup import TuneUpSpender, _detect_active_tab
+from muvluv_assist.paths import default_config_path, default_log_dir
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import pil_to_bgr
 from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController
@@ -54,7 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--log-dir",
         type=Path,
-        default=Path("logs"),
+        default=None,
         help="Directory for status.log, debug.log, and stalls/ PNGs (default: logs).",
     )
     parser.add_argument(
@@ -71,7 +72,7 @@ def _load_app_config(config_path: Path | None) -> AppConfig:
             raise FileNotFoundError(f"Configuration file not found: {config_path}")
         return load_config(config_path)
 
-    default_path = Path("config.yaml")
+    default_path = default_config_path()
     if default_path.is_file():
         return load_config(default_path)
     return AppConfig()
@@ -136,10 +137,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    log_dir = args.log_dir if args.log_dir is not None else default_log_dir()
+
     if args.ui:
         from muvluv_assist.ui.app import launch_ui
 
-        return launch_ui(config_path=args.config, log_dir=args.log_dir, verbose=args.verbose)
+        return launch_ui(config_path=args.config, log_dir=log_dir, verbose=args.verbose)
 
     if args.max_runs is not None and args.max_runs < 0:
         print("Error: --max-runs must be >= 0", file=sys.stderr)
@@ -158,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     if effective_dry_run:
         cfg.window.dry_run = True
 
-    logger = AssistLogger(args.log_dir, verbose=args.verbose)
+    logger = AssistLogger(log_dir, verbose=args.verbose)
     try:
         window_ctrl = GameWindowController(cfg.window)
         ocr = OcrEngine()
