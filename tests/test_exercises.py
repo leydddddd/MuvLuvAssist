@@ -1,0 +1,704 @@
+"""Tests for Exercises (SchoolTacticalExercise) runner."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+import pytest
+
+from muvluv_assist.config import AppConfig, CombatConfig, ExercisesConfig, RunnerConfig, WindowConfig
+from muvluv_assist.exercises.runner import ExercisesRunner
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.runner import _NEXT_CTA_PT
+from muvluv_assist.maze.states import ScreenState
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import (
+    CANONICAL_SIZE,
+    COMBAT_SKIP_BOX,
+    SIM_PREP_AUTO_PT,
+    SIM_PREP_DEPLOY_PT,
+)
+from tests.test_runner import FakeWindowController, RecordingInput
+
+
+@pytest.fixture(scope="module")
+def ocr_engine() -> OcrEngine:
+    return OcrEngine()
+
+
+class ScriptedBridgeInput(RecordingInput):
+    """RecordingInput with scripted `/state`, `/ui`, and `/battle/skip` responses."""
+
+    def __init__(
+        self,
+        *,
+        on_click=None,
+        state_fn=None,
+        ui_fn=None,
+        skip_fn=None,
+    ) -> None:
+        super().__init__(on_click=on_click)
+        self._state_fn = state_fn
+        self._ui_fn = ui_fn
+        self._skip_fn = skip_fn
+        self.skip_calls: int = 0
+
+    def get_state(self) -> dict[str, Any] | None:
+        return self._state_fn() if self._state_fn is not None else None
+
+    def get_ui(self) -> dict[str, Any] | None:
+        return self._ui_fn() if self._ui_fn is not None else None
+
+    def trigger_battle_skip(self) -> dict[str, Any]:
+        self.skip_calls += 1
+        if self._skip_fn is not None:
+            return self._skip_fn()
+        return {"ok": True, "skipped": True}
+
+
+def _make_outside_frame(badge_text: str) -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((150, 28), badge_text, fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(240, 244, 250))
+    return img
+
+
+def _make_exercises_frame(
+    attempts_text: str | None = None,
+    *,
+    disabled_btn: bool = False,
+) -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_md = ImageFont.load_default(size=32)
+    font_lg = ImageFont.load_default(size=44)
+    font_sm = ImageFont.load_default(size=24)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((140, 32), "Tactical Exercises", fill=(30, 40, 60), font=font_md)
+    draw.rectangle((180, 260, 1720, 820), fill=(240, 244, 250))
+    btn_fill = (80, 40, 50) if disabled_btn else (245, 70, 145)
+    draw.rectangle((1545, 785, 1840, 875), fill=btn_fill)
+    draw.text((1640, 810), "Ready", fill=(255, 255, 255), font=font_lg)
+    if attempts_text:
+        draw.rectangle((1585, 855, 1895, 898), fill=(245, 248, 252))
+        draw.text((1600, 862), attempts_text, fill=(25, 35, 55), font=font_sm)
+    return img
+
+
+def _make_quest_prep_frame(modal: str | None = None, *, deploy_pink: bool = False) -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_md = ImageFont.load_default(size=32)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((140, 32), "Quest Preparation", fill=(30, 40, 60), font=font_md)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    if deploy_pink:
+        draw.rectangle((1585, 895, 1895, 985), fill=(245, 70, 145))
+    if modal == "auto_form":
+        draw.rectangle((540, 320, 1380, 390), fill=(245, 248, 252))
+        draw.text((640, 338), "Select auto-formation type", fill=(25, 35, 55), font=font_md)
+        # Checked Equip Memory checkbox (dark checkmark inside white box)
+        draw.rectangle((695, 659, 725, 691), fill=(245, 248, 252))
+        draw.line((700, 675, 710, 685, 722, 664), fill=(90, 110, 130), width=4)
+    return img
+
+
+def _make_combat_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_md = ImageFont.load_default(size=32)
+    draw.rectangle((400, 220, 1520, 760), fill=(240, 244, 250))
+    draw.rectangle((1715, 65, 1890, 128), fill=(40, 180, 225))
+    draw.text((1760, 78), "SKIP", fill=(255, 255, 255), font=font_md)
+    return img
+
+
+def _make_victory_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    draw.text((840, 36), "VICTORY", fill=(245, 70, 145), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+    return img
+
+
+def _make_defeat_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    draw.text((860, 36), "DEFEAT", fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+    return img
+
+
+def _home_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1150,
+                "y": 950,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _quest_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "Exercises",
+                "x": 1480,
+                "y": 605,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _exercises_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "SchoolTacticalExercise",
+        "buttons": [
+            {
+                "name": "Scale Button Variant Preparation",
+                "path": "Footer/Scale Button Variant Preparation",
+                "text": "Ready",
+                "x": 1700,
+                "y": 835,
+                "interactable": True,
+            },
+            {
+                "name": "RightArrow",
+                "path": "Center/MiddleRight/Container/RightArrow",
+                "text": "",
+                "x": 1815,
+                "y": 650,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _quest_prep_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestPreparation",
+        "buttons": [
+            {
+                "name": "AutoPartyButton",
+                "path": "Footer/AutoPartyButton",
+                "text": "Auto",
+                "x": 1735,
+                "y": 830,
+                "interactable": True,
+            },
+            {
+                "name": "Sortie Scale Button",
+                "path": "Footer/Sortie Scale Button",
+                "text": "Deploy",
+                "x": 1735,
+                "y": 938,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _auto_party_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "QuestPreparation",
+        "buttons": [
+            {
+                "name": "Scale Button",
+                "path": "AutoPartyWindow/IconContainer/Image (1)/Scale Button",
+                "text": "Attack",
+                "x": 755,
+                "y": 500,
+                "interactable": True,
+            },
+            {
+                "name": "Scale Button",
+                "path": "AutoPartyWindow/IconContainer/Image (2)/Scale Button",
+                "text": "Defense",
+                "x": 965,
+                "y": 500,
+                "interactable": True,
+            },
+            {
+                "name": "Scale Button",
+                "path": "AutoPartyWindow/IconContainer/Image (3)/Scale Button",
+                "text": "Balance",
+                "x": 1175,
+                "y": 500,
+                "interactable": True,
+            },
+            {
+                "name": "CheckBoxButton",
+                "path": "AutoPartyWindow/CheckBoxButton",
+                "text": "",
+                "x": 712,
+                "y": 676,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "AutoPartyWindow/Cancel Button Variant",
+                "text": "Cancel",
+                "x": 960,
+                "y": 745,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _combat_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Navigation HUD/Skip Button",
+                "text": "SKIP",
+                "x": 1802,
+                "y": 96,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def _result_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Result",
+        "buttons": [
+            {
+                "name": "Next Button",
+                "path": "Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1725,
+                "y": 932,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Result Navigation/Home Button",
+                "text": "Home",
+                "x": 240,
+                "y": 945,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+def test_exercises_full_loop_direct_bridge_skip_and_memorydb_zero_stop(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frames = [
+        _make_outside_frame("Home"),
+        _make_outside_frame("Quest"),
+        _make_exercises_frame(),
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_quest_prep_frame("auto_form"),
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_combat_frame(),
+        _make_combat_frame(),
+        _make_victory_frame(),
+        _make_exercises_frame(),
+    ]
+    uis = [
+        _home_ui(),
+        _quest_ui(),
+        _exercises_ui(),
+        _quest_prep_ui(),
+        _auto_party_ui(),
+        _quest_prep_ui(),
+        _combat_ui(),
+        _combat_ui(),
+        _result_ui(),
+        _exercises_ui(),
+    ]
+    # First combat step: bridge skip succeeds; second combat step: bridge skip returns False -> fallback UI Skip
+    skip_results = [{"ok": True, "skipped": True}, {"ok": False, "skipped": False}]
+    win_ctrl = FakeWindowController(frames)
+
+    def _state_fn() -> dict[str, Any]:
+        # Step index >= 9 is post-VICTORY return to EXERCISES with 0 attempts left
+        attempts = 0 if win_ctrl.idx >= 9 else 1
+        return {
+            "ok": True,
+            "in_battle": win_ctrl.idx in (6, 7),
+            "exercises": {
+                "active_tactic_id": 101,
+                "attempts_left": attempts,
+                "daily_try_limit": 2,
+                "best_damage": 125000,
+                "best_damage_pct": 85.5,
+                "first_difficult_sequence": 1,
+            },
+        }
+
+    def _skip_fn() -> dict[str, Any]:
+        res = skip_results.pop(0)
+        if res.get("skipped"):
+            win_ctrl.advance()
+        return res
+
+    input_ctrl = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=_state_fn,
+        ui_fn=lambda: uis[win_ctrl.idx],
+        skip_fn=_skip_fn,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, bypass_skip_lock=True, min_battle_interval_sec=0.0),
+        combat=CombatConfig(skip_retry_sec=0.0),
+        exercises=ExercisesConfig(auto_formation="balance", stop_on_zero_attempts=True),
+    )
+    now_t = [100.0]
+
+    def _mono() -> float:
+        now_t[0] += 1.0
+        return now_t[0]
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=_mono,
+        )
+        completed = runner.run(max_steps=20)
+        assert completed == 1
+        assert runner.completed_runs == 1
+        assert runner.stopped is True
+        assert input_ctrl.skip_calls == 2
+        assert input_ctrl.canonical_points == [
+            (1150, 950),  # Home -> Quest tab
+            (1480, 605),  # Quest -> TacticExercises
+            (1700, 835),  # Exercises -> Ready
+            (1735, 830),  # QuestPrep -> Auto
+            (1175, 500),  # AutoPartyWindow -> Balance
+            (1735, 938),  # QuestPrep -> Deploy
+            (1802, 96),   # Combat -> fallback UI Skip
+            (1725, 932),  # Victory -> Next
+        ]
+        log_text = (tmp_path / "logs" / "status.log").read_text(encoding="utf-8")
+        assert "[MemoryDB]" in log_text
+        assert "[UI]" in log_text
+        assert "skipped via Direct Bridge" in log_text
+        assert "0 attempts left -> stopping cleanly" in log_text
+    finally:
+        logger.close()
+
+
+def test_exercises_defeat_retry_policy_and_auto_formation_equip_memory(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frames = [
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_quest_prep_frame("auto_form"),
+        _make_quest_prep_frame("auto_form"),
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_defeat_frame(),
+        _make_defeat_frame(),
+    ]
+    uis = [
+        _quest_prep_ui(),
+        _auto_party_ui(),
+        _auto_party_ui(),
+        _quest_prep_ui(),
+        _result_ui(),
+        _result_ui(),
+    ]
+    win_ctrl = FakeWindowController(frames)
+    input_ctrl = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "exercises": {"attempts_left": 1}},
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0),
+        exercises=ExercisesConfig(
+            max_defeat_retries=1,
+            auto_formation="attack",
+            equip_memory=False,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Quest Prep -> Auto"
+        assert runner.step_once() == "Auto-formation -> toggle Equip Memory"
+        # Next auto_form frame still has checkbox visually checked in mock; verify attack click after if unchecked
+        # Simulate unchecked frame for the 3rd frame by clearing checkbox pixels
+        frames[2] = _make_quest_prep_frame("auto_form")
+        draw = ImageDraw.Draw(frames[2])
+        draw.rectangle((695, 659, 725, 691), fill=(245, 248, 252))
+        assert runner.step_once() == "Auto-formation -> attack"
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert runner.step_once() == "Defeat -> retry"
+        assert runner.stopped is False
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+        assert input_ctrl.canonical_points == [
+            (1735, 830),  # Auto
+            (712, 676),   # Equip Memory checkbox
+            (755, 500),   # Attack
+            (1735, 938),  # Deploy
+            (1725, 932),  # Defeat 1 -> Next
+            (240, 945),   # Defeat 2 -> Result Home
+        ]
+    finally:
+        logger.close()
+
+
+def test_exercises_ocr_fallback_when_memorydb_attempts_absent(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # Case 1: attempts_left absent, OCR reads "0 attempts left" -> stops cleanly with [OCR]
+    frames_zero = [_make_exercises_frame("0 attempts left", disabled_btn=True)]
+    win_zero = FakeWindowController(frames_zero)
+    input_zero = ScriptedBridgeInput(
+        on_click=lambda _xy: win_zero.advance(),
+        state_fn=lambda: {"ok": True},  # no "exercises" key
+        ui_fn=lambda: {"ok": False},    # UI unavailable -> must keep _tick_ui_match=None
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(stop_on_zero_attempts=True),
+    )
+    logger1 = AssistLogger(tmp_path / "logs1")
+    try:
+        runner1 = ExercisesRunner(
+            cfg,
+            win_zero,
+            input_zero,
+            ocr_engine,
+            logger1,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner1.step_once() == "STOP"
+        assert runner1.stopped is True
+        assert runner1._tick_ui_match is None
+        assert input_zero.canonical_points == []
+        log_text = (tmp_path / "logs1" / "status.log").read_text(encoding="utf-8")
+        assert "[OCR]" in log_text
+    finally:
+        logger1.close()
+
+    # Case 2: attempts_left absent, OCR reads "1 attempt left" and button is pink -> clicks canonical Ready
+    frames_one = [_make_exercises_frame("1 attempt left", disabled_btn=False)]
+    win_one = FakeWindowController(frames_one)
+    input_one = ScriptedBridgeInput(
+        on_click=lambda _xy: win_one.advance(),
+        state_fn=lambda: {"ok": True, "exercises": {"attempts_left": None}},
+        ui_fn=lambda: None,
+    )
+    logger2 = AssistLogger(tmp_path / "logs2")
+    try:
+        runner2 = ExercisesRunner(
+            cfg,
+            win_one,
+            input_one,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner2.step_once() == "Exercises -> Ready"
+        assert runner2.stopped is False
+        assert input_one.canonical_points == [(1693, 831)]
+    finally:
+        logger2.close()
+
+
+def test_exercises_canonical_fallbacks_and_max_runs(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frames = [
+        _make_outside_frame("Home"),
+        _make_outside_frame("Quest"),
+        _make_exercises_frame("1 attempt left"),
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_combat_frame(),
+        _make_victory_frame(),
+    ]
+    win_ctrl = FakeWindowController(frames)
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0),
+        runner=RunnerConfig(max_runs=1),
+        exercises=ExercisesConfig(auto_formation="none"),
+    )
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        completed = runner.run(max_steps=10)
+        assert completed == 1
+        assert runner.stopped is True
+        assert input_ctrl.canonical_points == [
+            (1147, 946),           # Quest tab fallback
+            (1477, 602),           # TacticExercises fallback
+            (1693, 831),           # Exercises Ready fallback
+            SIM_PREP_DEPLOY_PT,    # Deploy fallback
+            COMBAT_SKIP_BOX.center,# Skip fallback
+            _NEXT_CTA_PT,          # Next fallback
+        ]
+    finally:
+        logger.close()
+
+
+def test_exercises_auto_skip_false_promo_hotkeys_and_stall_timeout(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    promo_img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(promo_img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((620, 180, 1300, 265), fill=(245, 248, 252))
+    draw.text((820, 200), "LEVEL UP", fill=(245, 70, 145), font=font_lg)
+    draw.rectangle((620, 320, 1300, 620), fill=(240, 244, 250))
+
+    unknown_img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw_u = ImageDraw.Draw(unknown_img)
+    draw_u.rectangle((400, 220, 1520, 760), fill=(240, 244, 250))
+
+    frames = [promo_img, _make_combat_frame(), unknown_img]
+    win_ctrl = FakeWindowController(frames)
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        runner=RunnerConfig(stall_timeout_sec=5.0, pause_hotkey="F8", stop_hotkey="F9"),
+        exercises=ExercisesConfig(auto_skip=False),
+    )
+
+    pressed_keys: set[int] = set()
+    now_t = [0.0]
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda vk: vk in pressed_keys,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=lambda: now_t[0],
+        )
+        # Promo dismissed
+        assert runner.step_once() == "Promo -> dismiss"
+        # Combat with auto_skip=False waits without clicking skip
+        assert runner.step_once() == "WAIT"
+        assert input_ctrl.canonical_points == [(960, 900)]
+
+        # Pause and resume via F8 (0x77) (edge-triggered: release for 1 poll before re-pressing)
+        pressed_keys.add(0x77)
+        assert runner.step_once() == "PAUSED"
+        assert runner.paused is True
+        pressed_keys.clear()
+        assert runner.step_once() == "PAUSED"
+        pressed_keys.add(0x77)
+        win_ctrl.idx = 2  # advance to UNKNOWN frame
+        now_t[0] = 10.0
+        assert runner.step_once() == "WAIT"  # starts stall timer at t=10.0
+        assert runner.paused is False
+        pressed_keys.clear()
+
+        now_t[0] = 16.0  # exceeds stall_timeout_sec=5.0
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+        assert list((tmp_path / "logs" / "stalls").glob("*_exercises_stall_unknown.png"))
+    finally:
+        logger.close()
+
+
+def test_exercises_battle_pacing_and_stop_hotkey(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frames = [
+        _make_quest_prep_frame(deploy_pink=True),
+        _make_victory_frame(),
+        _make_quest_prep_frame(deploy_pink=True),
+    ]
+    win_ctrl = FakeWindowController(frames)
+    input_ctrl = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=5.0),
+        exercises=ExercisesConfig(auto_formation="none"),
+    )
+    sleeps: list[float] = []
+    now_t = [100.0]
+    pressed_keys: set[int] = set()
+
+    logger = AssistLogger(tmp_path / "logs")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda vk: vk in pressed_keys,
+            sleep_fn=sleeps.append,
+            monotonic_fn=lambda: now_t[0],
+        )
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert runner.step_once() == "Victory -> Next"
+        now_t[0] = 102.0  # 2s since Victory -> should sleep 3.0s before Deploy
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert sleeps == [3.0]
+
+        pressed_keys.add(0x78)  # F9 stop hotkey
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+    finally:
+        logger.close()
