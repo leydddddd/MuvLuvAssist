@@ -45,7 +45,16 @@ from PySide6.QtWidgets import (
 )
 
 from muvluv_assist import __version__
-from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
+from muvluv_assist.activities.runner import ExtracurricularRunner
+from muvluv_assist.config import (
+    VALID_EXERCISE_DIFFICULTIES,
+    AppConfig,
+    TuneUpRule,
+    load_config,
+    save_config,
+)
+from muvluv_assist.daily.runner import DailyRoutineRunner
+from muvluv_assist.exercises.runner import ExercisesRunner
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
@@ -70,6 +79,29 @@ _NAV_TABS: tuple[str, ...] = (
     "Team Solver",
     "Setting",
 )
+
+_TAB_START_LABELS: dict[str, str] = {
+    "Main": "Start Daily Routine",
+    "Maze Dive": "Start Maze Dive",
+    "Simulation": "Start Simulation",
+    "Exercises": "Start Exercises",
+}
+
+_TAB_WORKER_MODES: dict[str, str] = {
+    "Main": "daily",
+    "Maze Dive": "maze",
+    "Simulation": "simulation",
+    "Exercises": "exercises",
+}
+
+_EXERCISE_DIFFICULTY_LABELS: dict[str, str] = {
+    "highest": "Highest Available",
+    "normal": "Normal",
+    "hard": "Hard",
+    "expert": "Expert",
+    "legend": "Legend",
+    "endless": "Endless",
+}
 
 _ROUTE_LABELS: dict[str, str] = {
     "BATTLE": "Battle",
@@ -665,6 +697,7 @@ class MazeWorker(QThread):
         self._lock = threading.Lock()
         self._pause_pulses = 0
         self._stop_pulses = 0
+        self._active_daily_runner: DailyRoutineRunner | None = None
         self._pause_vk = resolve_hotkey_vk(self.cfg.runner.pause_hotkey)
         self._stop_vk = resolve_hotkey_vk(self.cfg.runner.stop_hotkey)
 
@@ -675,6 +708,9 @@ class MazeWorker(QThread):
     def request_stop(self) -> None:
         with self._lock:
             self._stop_pulses += 1
+            daily_runner = self._active_daily_runner
+        if daily_runner is not None:
+            daily_runner.request_stop()
 
     def _make_combined_hotkey_checker(self) -> Callable[[int], bool]:
         win32_checker = make_win32_hotkey_checker()
@@ -760,7 +796,64 @@ class MazeWorker(QThread):
                     )
                 mode_label = "LIVE"
 
-            if self.mode == "simulation":
+            max_steps = 1 if self.cfg.window.dry_run else None
+            if self.mode == "daily":
+                logger.status(
+                    f"Starting Daily Routine ({mode_label}) | "
+                    f"extra={self.cfg.daily.run_extracurricular} | "
+                    f"idle={self.cfg.daily.run_idle_mining} | "
+                    f"sim={self.cfg.daily.run_simulation} | "
+                    f"exercises={self.cfg.daily.run_exercises} | "
+                    f"maze={self.cfg.daily.run_maze_dive}"
+                )
+                daily_runner = DailyRoutineRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                with self._lock:
+                    self._active_daily_runner = daily_runner
+                try:
+                    daily_runner.run(max_steps_per_phase=max_steps)
+                finally:
+                    with self._lock:
+                        self._active_daily_runner = None
+            elif self.mode == "extracurricular":
+                logger.status(
+                    f"Starting Extracurricular & Idle Mining ({mode_label}) | "
+                    f"collect_all={self.cfg.extracurricular.collect_all} | "
+                    f"do_all={self.cfg.extracurricular.do_all} | "
+                    f"idle_collect={self.cfg.extracurricular.idle_mining_collect}"
+                )
+                extra_runner = ExtracurricularRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                extra_runner.run(max_steps=max_steps)
+            elif self.mode == "exercises":
+                logger.status(
+                    f"Starting Exercises ({mode_label}) | "
+                    f"difficulty={self.cfg.exercises.difficulty} | "
+                    f"max_defeat_retries={self.cfg.exercises.max_defeat_retries} | "
+                    f"auto_formation={self.cfg.exercises.auto_formation}"
+                )
+                ex_runner = ExercisesRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                ex_runner.run(max_steps=max_steps)
+            elif self.mode == "simulation":
                 logger.status(
                     f"Starting Battle Simulation ({mode_label}) | "
                     f"tower={self.cfg.simulation.tower} | "
@@ -776,7 +869,7 @@ class MazeWorker(QThread):
                     logger,
                     hotkey_checker=hotkey_checker,
                 )
-                sim_runner.run(max_steps=1 if self.cfg.window.dry_run else None)
+                sim_runner.run(max_steps=max_steps)
             else:
                 logger.status(
                     f"Starting Maze Dive Assistant ({mode_label}) | "
@@ -792,7 +885,7 @@ class MazeWorker(QThread):
                     logger,
                     hotkey_checker=hotkey_checker,
                 )
-                runner.run_loop(max_steps=1 if self.cfg.window.dry_run else None)
+                runner.run_loop(max_steps=max_steps)
             self.run_finished.emit(0)
         except Exception as exc:  # noqa: BLE001 - surface runtime failure to UI log
             logger.status(f"Worker stopped with error: {exc}")
@@ -810,6 +903,7 @@ class MainWindow(QMainWindow):
     """Main desktop window implementing the Muv-LuvAssist v1.0 mockup."""
 
     rdp_log_signal = Signal(str)
+    main_status_signal = Signal(str)
 
     def __init__(
         self,
@@ -825,6 +919,7 @@ class MainWindow(QMainWindow):
         self.verbose = verbose
         self._worker_factory = worker_factory
         self._worker: MazeWorker | None = None
+        self._status_refresh_thread: threading.Thread | None = None
 
         if self.config_path.is_file():
             self.cfg = load_config(self.config_path)
@@ -840,6 +935,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self.rdp_log_signal.connect(self.append_log)
+        self.main_status_signal.connect(self._on_main_status_updated)
         self.load_from_config(self.cfg)
 
     def _build_ui(self) -> None:
@@ -963,8 +1059,8 @@ class MainWindow(QMainWindow):
         self.nav_group.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
 
-        active_tabs = ("Main", "Maze Dive", "Simulation", "Team Solver")
-        placeholder_tabs = ("Main Quest", "Exercises", "Event")
+        active_tabs = ("Main", "Maze Dive", "Simulation", "Exercises", "Team Solver")
+        placeholder_tabs = ("Main Quest", "Event")
 
         for name in active_tabs:
             idx = _NAV_TABS.index(name)
@@ -1009,11 +1105,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(10, 10, 10, 10)
 
         self.stack = QStackedWidget(panel)
-        self.stack.addWidget(self._build_main_placeholder_page())
+        self.stack.addWidget(self._build_main_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_maze_dive_page())
         self.stack.addWidget(self._build_simulation_page())
-        self.stack.addWidget(self._build_coming_soon_page())
+        self.stack.addWidget(self._build_exercises_page())
         self.stack.addWidget(self._build_coming_soon_page())
         self.stack.addWidget(self._build_team_solver_page())
         self.stack.addWidget(self._build_setting_page())
@@ -1024,33 +1120,72 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(maze_idx)
         return panel
 
-    def _build_main_placeholder_page(self) -> QWidget:
-        page = QWidget(self)
+    def _build_main_page(self) -> QWidget:
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        page = QWidget(scroll)
+        page.setObjectName("ScrollContent")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(6, 6, 8, 6)
         layout.setSpacing(10)
 
-        claim_box = QGroupBox("Auto Claim (Coming Soon)", page)
-        claim_layout = QVBoxLayout(claim_box)
-        self.auto_claim_checks: dict[str, QCheckBox] = {}
-        for label, default_checked in (
-            ("Daily", True),
-            ("Weekly", False),
-            ("Achievement", False),
-            ("Extracurricular", False),
-            ("Mining", False),
-        ):
-            chk = QCheckBox(label, claim_box)
-            chk.setChecked(default_checked)
-            self.auto_claim_checks[label] = chk
-            claim_layout.addWidget(chk)
-        layout.addWidget(claim_box)
-
-        extra_box = QGroupBox("Extracurricular (Coming Soon)", page)
+        extra_box = QGroupBox("Extracurricular && Idle Mining", page)
         extra_layout = QVBoxLayout(extra_box)
-        self.extracurricular_do_all = QCheckBox("Do All", extra_box)
-        extra_layout.addWidget(self.extracurricular_do_all)
+        self.extra_collect_all_check = QCheckBox(
+            "Collect All Finished Extracurricular Assignments", extra_box
+        )
+        self.extra_do_all_check = QCheckBox(
+            "Do All (Dispatch Unset Extracurricular Slots)", extra_box
+        )
+        self.extra_idle_collect_check = QCheckBox(
+            "Idle Mining Collect", extra_box
+        )
+        gem_note = QLabel(
+            "Gem Safety: Paid Volunteer refresh (100 gems) and Idle Time Saving (50 gems) "
+            "remain disabled by default.",
+            extra_box,
+        )
+        gem_note.setWordWrap(True)
+        gem_note.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #365066;")
+        extra_layout.addWidget(self.extra_collect_all_check)
+        extra_layout.addWidget(self.extra_do_all_check)
+        extra_layout.addWidget(self.extra_idle_collect_check)
+        extra_layout.addWidget(gem_note)
         layout.addWidget(extra_box)
+
+        daily_box = QGroupBox("Daily Routine Sequencer", page)
+        daily_layout = QVBoxLayout(daily_box)
+        self.daily_run_extracurricular = QCheckBox(
+            "1. Extracurricular Activities", daily_box
+        )
+        self.daily_run_idle = QCheckBox("2. Idle Mining Collect", daily_box)
+        self.daily_run_sim = QCheckBox("3. Battle Simulation", daily_box)
+        self.daily_run_exercises = QCheckBox("4. Exercises (Tactical)", daily_box)
+        self.daily_run_maze = QCheckBox("5. Maze Dive", daily_box)
+        daily_layout.addWidget(self.daily_run_extracurricular)
+        daily_layout.addWidget(self.daily_run_idle)
+        daily_layout.addWidget(self.daily_run_sim)
+        daily_layout.addWidget(self.daily_run_exercises)
+        daily_layout.addWidget(self.daily_run_maze)
+        layout.addWidget(daily_box)
+
+        status_box = QGroupBox("MemoryDB Daily Status", page)
+        status_layout = QVBoxLayout(status_box)
+        self.main_status_lbl = QLabel(
+            "Click Refresh Status to query live MemoryDB telemetry (/state).",
+            status_box,
+        )
+        self.main_status_lbl.setWordWrap(True)
+        self.main_status_lbl.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #163246;")
+        self.refresh_main_status_btn = QPushButton("Refresh Status", status_box)
+        self.refresh_main_status_btn.setObjectName("ActionSecondary")
+        self.refresh_main_status_btn.clicked.connect(self._refresh_main_status)
+        status_layout.addWidget(self.main_status_lbl)
+        status_layout.addWidget(self.refresh_main_status_btn)
+        layout.addWidget(status_box)
 
         rdp_box = QGroupBox("Background Session (Local RDP)", page)
         rdp_layout = QVBoxLayout(rdp_box)
@@ -1076,11 +1211,173 @@ class MainWindow(QMainWindow):
         rdp_layout.addWidget(rdp_note)
         layout.addWidget(rdp_box)
 
-        hint = QLabel("Note: Main automation is planned after Maze Dive verification.", page)
-        hint.setStyleSheet("color: #4a5c70; font-style: italic;")
-        layout.addWidget(hint)
         layout.addStretch(1)
-        return page
+        scroll.setWidget(page)
+        return scroll
+
+    @staticmethod
+    def _format_main_status(state: dict | None) -> str:
+        if not isinstance(state, dict):
+            return "MemoryDB /state unavailable (ensure game + bridge plugin are running)."
+
+        lines: list[str] = []
+        extra = state.get("extracurricular")
+        if isinstance(extra, dict):
+            lines.append(
+                "Extracurricular: "
+                f"done={extra.get('done_count', '?')}, "
+                f"doing={extra.get('doing_count', '?')}, "
+                f"unset={extra.get('unset_count', '?')}"
+            )
+        else:
+            lines.append("Extracurricular: unavailable")
+
+        mining = state.get("mining")
+        if isinstance(mining, dict):
+            lines.append(
+                f"Idle Mining: Lv.{mining.get('current_level', '?')} | "
+                f"Points: {mining.get('point', '?')}"
+            )
+        else:
+            lines.append("Idle Mining: unavailable")
+
+        sim = state.get("simulation")
+        if isinstance(sim, dict):
+            towers = sim.get("towers")
+            if isinstance(towers, dict) and towers:
+                parts = []
+                for tname, tinfo in towers.items():
+                    if isinstance(tinfo, dict):
+                        att = tinfo.get("attempts_left")
+                        att_str = "?" if att is None else str(att)
+                        parts.append(f"{tname}:{att_str}")
+                lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
+            elif isinstance(sim.get("attempts_left"), dict):
+                parts = [f"{k}:{v}" for k, v in sim["attempts_left"].items()]
+                lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
+            else:
+                lines.append("Simulation: connected")
+        else:
+            lines.append("Simulation: unavailable")
+
+        ex = state.get("exercises")
+        if isinstance(ex, dict):
+            att = ex.get("attempts_left", "?")
+            limit = ex.get("daily_try_limit", "?")
+            best = ex.get("best_damage")
+            best_str = str(best) if best is not None else "-"
+            lines.append(f"Exercises: attempts={att}/{limit} | Best Damage: {best_str}")
+        else:
+            lines.append("Exercises: unavailable")
+
+        return "\n".join(lines)
+
+    def _refresh_main_status(self, _checked: bool = False) -> None:
+        self.refresh_main_status_btn.setEnabled(False)
+        self.main_status_lbl.setText("Refreshing MemoryDB status...")
+        bridge_url = self.cfg.window.bridge_url
+        timeout_sec = min(1.0, float(self.cfg.window.bridge_timeout_sec))
+
+        def _fetch() -> None:
+            state: dict | None = None
+            try:
+                ctrl = DirectBridgeInputController(
+                    cooldown_sec=0.0,
+                    bridge_url=bridge_url,
+                    timeout_sec=timeout_sec,
+                )
+                raw = ctrl.get_state()
+                if isinstance(raw, dict):
+                    state = raw
+            except Exception:
+                state = None
+            summary = self._format_main_status(state)
+            try:
+                self.main_status_signal.emit(summary)
+            except RuntimeError:
+                pass
+
+        t = threading.Thread(target=_fetch, daemon=True)
+        self._status_refresh_thread = t
+        t.start()
+
+    def _on_main_status_updated(self, summary: str) -> None:
+        self.main_status_lbl.setText(summary)
+        self.refresh_main_status_btn.setEnabled(True)
+
+    def _build_exercises_page(self) -> QWidget:
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(6, 6, 8, 6)
+        layout.setSpacing(10)
+
+        diff_box = QGroupBox("Difficulty", content)
+        diff_layout = QHBoxLayout(diff_box)
+        diff_layout.addWidget(QLabel("Target Difficulty:", diff_box))
+        self.ex_difficulty_combo = _NoWheelComboBox(diff_box)
+        for key in VALID_EXERCISE_DIFFICULTIES:
+            self.ex_difficulty_combo.addItem(
+                _EXERCISE_DIFFICULTY_LABELS.get(key, key.title()), userData=key
+            )
+        diff_layout.addWidget(self.ex_difficulty_combo, 1)
+        layout.addWidget(diff_box)
+
+        run_box = QGroupBox("Run && Defeat Policy", content)
+        run_layout = QVBoxLayout(run_box)
+        self.ex_auto_skip_check = QCheckBox("Auto Skip Combat", run_box)
+        self.ex_stop_zero_attempts_check = QCheckBox(
+            "Stop cleanly when 0 daily attempts remain", run_box
+        )
+        defeat_row = QHBoxLayout()
+        defeat_row.addWidget(QLabel("Max Defeat Retries (0 = stop on 1st defeat):", run_box))
+        self.ex_max_defeat_spin = QSpinBox(run_box)
+        self.ex_max_defeat_spin.setRange(0, 20)
+        self.ex_max_defeat_spin.setFixedWidth(80)
+        defeat_row.addWidget(self.ex_max_defeat_spin)
+        defeat_row.addStretch(1)
+        run_layout.addWidget(self.ex_auto_skip_check)
+        run_layout.addWidget(self.ex_stop_zero_attempts_check)
+        run_layout.addLayout(defeat_row)
+        layout.addWidget(run_box)
+
+        form_box = QGroupBox("Auto Formation", content)
+        form_layout = QVBoxLayout(form_box)
+        form_row = QHBoxLayout()
+        form_row.addWidget(QLabel("Before Deploy:", form_box))
+        self.ex_auto_form_combo = _NoWheelComboBox(form_box)
+        for label, key in (
+            ("None (Keep Current)", "none"),
+            ("Attack", "attack"),
+            ("Defense", "defense"),
+            ("Balance", "balance"),
+        ):
+            self.ex_auto_form_combo.addItem(label, userData=key)
+        form_row.addWidget(self.ex_auto_form_combo, 1)
+        form_layout.addLayout(form_row)
+        self.ex_equip_memory_check = QCheckBox(
+            "Equip a Memory to each student (on Auto)", form_box
+        )
+        form_layout.addWidget(self.ex_equip_memory_check)
+        layout.addWidget(form_box)
+
+        note = QLabel(
+            "Note: Select this tab and press Start to run SchoolTacticalExercise "
+            "(uses Direct Bridge / OCR and Dry Run settings).",
+            content,
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #365066; font-style: italic;")
+        layout.addWidget(note)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        return scroll
 
     def _build_simulation_page(self) -> QWidget:
         scroll = QScrollArea(self)
@@ -1884,17 +2181,16 @@ class MainWindow(QMainWindow):
     def _update_start_button_for_tab(self, idx: int) -> None:
         running = self._worker is not None and self._worker.isRunning()
         tab_name = _NAV_TABS[idx] if 0 <= idx < len(_NAV_TABS) else ""
-        if tab_name == "Maze Dive":
-            self.start_btn.setText("Start Maze Dive")
-            self.start_btn.setToolTip("")
-            self.start_btn.setEnabled(not running)
-        elif tab_name == "Simulation":
-            self.start_btn.setText("Start Simulation")
+        label = _TAB_START_LABELS.get(tab_name)
+        if label is not None:
+            self.start_btn.setText(label)
             self.start_btn.setToolTip("")
             self.start_btn.setEnabled(not running)
         else:
             self.start_btn.setText("Start")
-            self.start_btn.setToolTip("Switch to Maze Dive or Simulation to start")
+            self.start_btn.setToolTip(
+                "Switch to Main, Maze Dive, Simulation, or Exercises to start"
+            )
             self.start_btn.setEnabled(False)
 
     def _reset_tuneup_tracker(self) -> None:
@@ -2118,6 +2414,25 @@ class MainWindow(QMainWindow):
         self.sim_auto_form_combo.setCurrentIndex(max(0, form_idx))
         self.sim_equip_memory_check.setChecked(bool(cfg.simulation.equip_memory))
 
+        self.extra_collect_all_check.setChecked(bool(cfg.extracurricular.collect_all))
+        self.extra_do_all_check.setChecked(bool(cfg.extracurricular.do_all))
+        self.extra_idle_collect_check.setChecked(bool(cfg.extracurricular.idle_mining_collect))
+
+        self.daily_run_extracurricular.setChecked(bool(cfg.daily.run_extracurricular))
+        self.daily_run_idle.setChecked(bool(cfg.daily.run_idle_mining))
+        self.daily_run_sim.setChecked(bool(cfg.daily.run_simulation))
+        self.daily_run_exercises.setChecked(bool(cfg.daily.run_exercises))
+        self.daily_run_maze.setChecked(bool(cfg.daily.run_maze_dive))
+
+        diff_idx = self.ex_difficulty_combo.findData(cfg.exercises.difficulty)
+        self.ex_difficulty_combo.setCurrentIndex(max(0, diff_idx))
+        self.ex_auto_skip_check.setChecked(bool(cfg.exercises.auto_skip))
+        self.ex_stop_zero_attempts_check.setChecked(bool(cfg.exercises.stop_on_zero_attempts))
+        self.ex_max_defeat_spin.setValue(int(cfg.exercises.max_defeat_retries))
+        ex_form_idx = self.ex_auto_form_combo.findData(cfg.exercises.auto_formation)
+        self.ex_auto_form_combo.setCurrentIndex(max(0, ex_form_idx))
+        self.ex_equip_memory_check.setChecked(bool(cfg.exercises.equip_memory))
+
     def to_config(self) -> AppConfig:
         cfg = deepcopy(self.cfg)
         raw_area = self.start_area_input.text().strip()
@@ -2200,6 +2515,29 @@ class MainWindow(QMainWindow):
                 equip_memory=self.sim_equip_memory_check.isChecked(),
                 stop_on_zero_attempts=self.sim_stop_zero_attempts_check.isChecked(),
             ),
+            extracurricular=replace(
+                cfg.extracurricular,
+                collect_all=self.extra_collect_all_check.isChecked(),
+                do_all=self.extra_do_all_check.isChecked(),
+                idle_mining_collect=self.extra_idle_collect_check.isChecked(),
+            ),
+            exercises=replace(
+                cfg.exercises,
+                difficulty=str(self.ex_difficulty_combo.currentData() or "highest"),
+                auto_skip=self.ex_auto_skip_check.isChecked(),
+                stop_on_zero_attempts=self.ex_stop_zero_attempts_check.isChecked(),
+                max_defeat_retries=int(self.ex_max_defeat_spin.value()),
+                auto_formation=str(self.ex_auto_form_combo.currentData() or "none"),
+                equip_memory=self.ex_equip_memory_check.isChecked(),
+            ),
+            daily=replace(
+                cfg.daily,
+                run_extracurricular=self.daily_run_extracurricular.isChecked(),
+                run_idle_mining=self.daily_run_idle.isChecked(),
+                run_simulation=self.daily_run_sim.isChecked(),
+                run_exercises=self.daily_run_exercises.isChecked(),
+                run_maze_dive=self.daily_run_maze.isChecked(),
+            ),
         )
 
     def append_log(self, line: str) -> None:
@@ -2248,11 +2586,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid Configuration", str(exc))
             return
 
-        active_mode = (
-            "simulation"
-            if self.stack.currentIndex() == _NAV_TABS.index("Simulation")
-            else "maze"
-        )
+        cur_idx = self.stack.currentIndex()
+        tab_name = _NAV_TABS[cur_idx] if 0 <= cur_idx < len(_NAV_TABS) else ""
+        active_mode = _TAB_WORKER_MODES.get(tab_name, "maze")
         worker = (
             self._worker_factory(self.cfg, self.log_dir, self.verbose)
             if self._worker_factory is not None

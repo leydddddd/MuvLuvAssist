@@ -372,3 +372,269 @@ def test_ui_relic_picker_parses_master_db_dicts(tmp_path: Path):
         assert win.relic_search_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == "Heal 8%"
     finally:
         win.close()
+
+
+def test_exercises_tab_active_and_round_trip(tmp_path: Path):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.nav_buttons["Exercises"].objectName() == "NavButton"
+        win.nav_buttons["Exercises"].click()
+        app.processEvents()
+        assert win.start_btn.isEnabled() is True
+        assert win.start_btn.text() == "Start Exercises"
+
+        diff_idx = win.ex_difficulty_combo.findData("legend")
+        assert diff_idx >= 0
+        win.ex_difficulty_combo.setCurrentIndex(diff_idx)
+        win.ex_auto_skip_check.setChecked(False)
+        win.ex_stop_zero_attempts_check.setChecked(False)
+        win.ex_max_defeat_spin.setValue(4)
+        form_idx = win.ex_auto_form_combo.findData("attack")
+        assert form_idx >= 0
+        win.ex_auto_form_combo.setCurrentIndex(form_idx)
+        win.ex_equip_memory_check.setChecked(False)
+
+        cfg = win.to_config()
+        assert cfg.exercises.difficulty == "legend"
+        assert cfg.exercises.auto_skip is False
+        assert cfg.exercises.stop_on_zero_attempts is False
+        assert cfg.exercises.max_defeat_retries == 4
+        assert cfg.exercises.auto_formation == "attack"
+        assert cfg.exercises.equip_memory is False
+
+        win.load_from_config(AppConfig())
+        assert win.ex_difficulty_combo.currentData() == "highest"
+        assert win.ex_auto_skip_check.isChecked() is True
+        assert win.ex_stop_zero_attempts_check.isChecked() is True
+        assert win.ex_max_defeat_spin.value() == 1
+        assert win.ex_auto_form_combo.currentData() == "none"
+        assert win.ex_equip_memory_check.isChecked() is True
+    finally:
+        win.close()
+
+
+def test_main_tab_daily_extracurricular_round_trip_and_status(tmp_path: Path, monkeypatch):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.nav_buttons["Main"].click()
+        app.processEvents()
+        assert win.start_btn.isEnabled() is True
+        assert win.start_btn.text() == "Start Daily Routine"
+
+        win.extra_collect_all_check.setChecked(False)
+        win.extra_do_all_check.setChecked(False)
+        win.extra_idle_collect_check.setChecked(False)
+
+        win.daily_run_extracurricular.setChecked(False)
+        win.daily_run_idle.setChecked(False)
+        win.daily_run_sim.setChecked(False)
+        win.daily_run_exercises.setChecked(False)
+        win.daily_run_maze.setChecked(True)
+
+        cfg = win.to_config()
+        assert cfg.extracurricular.collect_all is False
+        assert cfg.extracurricular.do_all is False
+        assert cfg.extracurricular.idle_mining_collect is False
+        assert cfg.daily.run_extracurricular is False
+        assert cfg.daily.run_idle_mining is False
+        assert cfg.daily.run_simulation is False
+        assert cfg.daily.run_exercises is False
+        assert cfg.daily.run_maze_dive is True
+
+        win.load_from_config(AppConfig())
+        assert win.extra_collect_all_check.isChecked() is True
+        assert win.extra_do_all_check.isChecked() is True
+        assert win.extra_idle_collect_check.isChecked() is True
+        assert win.daily_run_extracurricular.isChecked() is True
+        assert win.daily_run_idle.isChecked() is True
+        assert win.daily_run_sim.isChecked() is True
+        assert win.daily_run_exercises.isChecked() is True
+        assert win.daily_run_maze.isChecked() is False
+
+        # Non-blocking GET /state refresh summarizes extracurricular, mining, simulation, exercises
+        class FakeBridge:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get_state(self):
+                return {
+                    "ok": True,
+                    "extracurricular": {"done_count": 2, "doing_count": 1, "unset_count": 0},
+                    "mining": {"current_level": 14, "point": 820},
+                    "simulation": {
+                        "towers": {
+                            "aggressive": {"attempts_left": 2, "is_open_today": True},
+                            "all_attributes": {"attempts_left": None, "is_open_today": True},
+                        }
+                    },
+                    "exercises": {"attempts_left": 1, "daily_try_limit": 2, "best_damage": 99000},
+                }
+
+        monkeypatch.setattr("muvluv_assist.ui.app.DirectBridgeInputController", FakeBridge)
+        win.refresh_main_status_btn.click()
+        deadline = time.monotonic() + 2.0
+        while not win.refresh_main_status_btn.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        txt = win.main_status_lbl.text()
+        assert "done=2" in txt
+        assert "Lv.14" in txt and "820" in txt
+        assert "1/2" in txt and "99000" in txt
+        assert "aggressive" in txt.lower()
+
+        # Safe fallback when bridge get_state raises or returns None
+        class FailingBridge:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get_state(self):
+                raise OSError("bridge offline")
+
+        monkeypatch.setattr("muvluv_assist.ui.app.DirectBridgeInputController", FailingBridge)
+        win.refresh_main_status_btn.click()
+        deadline = time.monotonic() + 2.0
+        while not win.refresh_main_status_btn.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert "unavailable" in win.main_status_lbl.text().lower()
+    finally:
+        win.close()
+
+
+def test_start_runner_selects_expected_worker_mode(tmp_path: Path, monkeypatch):
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    created_modes: list[str] = []
+
+    class StubWorker:
+        class _Sig:
+            def connect(self, _fn):
+                pass
+
+        def __init__(self, cfg, log_dir, verbose=False, runner_fn=None, parent=None, mode="maze"):
+            created_modes.append(mode)
+            self.mode = mode
+            self.log_line = self._Sig()
+            self.panel_updated = self._Sig()
+            self.run_finished = self._Sig()
+            self.run_failed = self._Sig()
+
+        def isRunning(self):
+            return False
+
+        def start(self):
+            pass
+
+        def request_stop(self):
+            pass
+
+        def wait(self, _ms=0):
+            return True
+
+    monkeypatch.setattr("muvluv_assist.ui.app.MazeWorker", StubWorker)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        for tab_name, expected_mode in (
+            ("Main", "daily"),
+            ("Exercises", "exercises"),
+            ("Simulation", "simulation"),
+            ("Maze Dive", "maze"),
+        ):
+            win.nav_buttons[tab_name].click()
+            app.processEvents()
+            win.start_runner()
+            assert created_modes[-1] == expected_mode
+    finally:
+        win.close()
+
+
+def test_maze_worker_mode_dispatch_and_version(tmp_path: Path, monkeypatch):
+    from muvluv_assist import __version__
+
+    assert __version__ == "2.7.0"
+    dispatched: list[tuple[str, Any]] = []
+
+    class DummyWindowCtrl:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def wake_and_send_back(self):
+            pass
+
+    class DummyDaily:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, *, max_steps_per_phase=None):
+            dispatched.append(("daily", max_steps_per_phase))
+            return {}
+
+        def request_stop(self):
+            pass
+
+    class DummyExtra:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, *, max_steps=None):
+            dispatched.append(("extracurricular", max_steps))
+            return {}
+
+    class DummyEx:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, *, max_steps=None):
+            dispatched.append(("exercises", max_steps))
+            return 0
+
+    class DummySim:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, *, max_steps=None):
+            dispatched.append(("simulation", max_steps))
+            return 0
+
+    class DummyMaze:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run_loop(self, max_steps=None):
+            dispatched.append(("maze", max_steps))
+            return 0
+
+    monkeypatch.setattr("muvluv_assist.ui.app.GameWindowController", DummyWindowCtrl)
+    monkeypatch.setattr("muvluv_assist.ui.app.OcrEngine", lambda: object())
+    monkeypatch.setattr("muvluv_assist.ui.app.DailyRoutineRunner", DummyDaily)
+    monkeypatch.setattr("muvluv_assist.ui.app.ExtracurricularRunner", DummyExtra)
+    monkeypatch.setattr("muvluv_assist.ui.app.ExercisesRunner", DummyEx)
+    monkeypatch.setattr("muvluv_assist.ui.app.SimulationRunner", DummySim)
+    monkeypatch.setattr("muvluv_assist.ui.app.MazeRunner", DummyMaze)
+
+    cfg = AppConfig()
+    cfg.window.dry_run = True
+    for mode in ("daily", "extracurricular", "exercises", "simulation", "maze"):
+        w = MazeWorker(cfg, tmp_path / f"logs_{mode}", mode=mode)
+        w.run()
+
+    assert dispatched == [
+        ("daily", 1),
+        ("extracurricular", 1),
+        ("exercises", 1),
+        ("simulation", 1),
+        ("maze", 1),
+    ]
