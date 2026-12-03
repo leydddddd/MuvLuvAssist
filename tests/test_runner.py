@@ -287,6 +287,7 @@ def test_full_replay_end_to_end_with_promo_and_tuneup_spillover(
         shop=ShopConfig(enabled=False),
         tune_up=TuneUpConfig(
             spend_mode="single",
+            tracker_path=str(tmp_path / "tuneup_state.json"),
             priority_queue=[
                 TuneUpRule(tab="Mining", item="Mining Rate (Training Report)"),
                 TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
@@ -976,6 +977,7 @@ def test_tuneup_hotkeys_f8_pause_blocks_and_f9_stops_cleanly(
         window=WindowConfig(screenshot_interval_sec=0.0),
         tune_up=TuneUpConfig(
             spend_mode="single",
+            tracker_path=str(tmp_path / "tuneup_state.json"),
             priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
         ),
     )
