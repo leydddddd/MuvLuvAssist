@@ -580,3 +580,112 @@ def test_hotkeys_and_25x_stall_protection(tmp_path: Path, ocr_engine: OcrEngine)
         assert list((tmp_path / "logs_stuck" / "stalls").glob("*.png"))
     finally:
         logger_stuck.close()
+
+
+def test_collect_frees_slots_then_dispatches_without_premature_latch(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # All slots completed before Collect All: done_count=3, unset_count=0 -> Collect All frees slots
+    # -> next tick reports done_count=0, unset_count=3 -> Do All -> Bulk OK -> Close.
+    ui_seq = [
+        _volunteer_ui(),
+        _volunteer_ui(),
+        _volunteer_bulk_ui(),
+        _volunteer_ui(),
+    ]
+    state_seq = [
+        {"ok": True, "in_battle": False, "extracurricular": {"done_count": 3, "doing_count": 0, "unset_count": 0}},
+        {"ok": True, "in_battle": False, "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 3}},
+        {"ok": True, "in_battle": False, "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 3}},
+        {"ok": True, "in_battle": False, "extracurricular": {"done_count": 0, "doing_count": 3, "unset_count": 0}},
+    ]
+    win_ctrl = FakeWindowController([_make_blank_frame() for _ in ui_seq])
+    inp = ScriptedBridgeInput(ui_seq, state_sequence=state_seq, win_ctrl=win_ctrl)
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger = AssistLogger(tmp_path / "logs_collect_then_dispatch")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=10)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert runner.done_extracurricular is True
+        assert runner.stopped is True
+        assert inp.canonical_points == [
+            (960, 870),   # Collect All
+            (1300, 870),  # Do All
+            (1120, 760),  # Bulk OK
+            (620, 870),   # Close
+        ]
+    finally:
+        logger.close()
+
+
+def test_unavailable_ui_graph_still_clicks_bulk_ok_via_ocr_fallback(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    class UnavailableUiBridgeInput(RecordingInput):
+        def __init__(self, ui_returns: list[dict[str, Any] | None], win_ctrl: FakeWindowController):
+            self.ui_returns = ui_returns
+            self.idx = 0
+            self.win_ctrl = win_ctrl
+            super().__init__(on_click=self._advance)
+
+        def _advance(self, _xy: tuple[int, int]) -> None:
+            if self.idx + 1 < len(self.ui_returns):
+                self.idx += 1
+            self.win_ctrl.advance()
+
+        def get_ui(self) -> dict[str, Any] | None:
+            return self.ui_returns[self.idx]
+
+        def get_state(self) -> None:
+            return None
+
+    frames = [
+        _make_outside_frame("Extracurricular"),  # Collect All
+        _make_outside_frame("Extracurricular"),  # Do All
+        _make_outside_frame("Extracurricular"),  # Bulk OK (get_ui returns {"ok": False} / None)
+        _make_outside_frame("Extracurricular"),  # Close
+    ]
+    win_ctrl = FakeWindowController(frames)
+    inp = UnavailableUiBridgeInput(
+        [{"ok": False}, {"ok": False}, None, {"ok": False}],
+        win_ctrl,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger = AssistLogger(tmp_path / "logs_ui_unavailable")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=10)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert runner.done_extracurricular is True
+        assert runner.stopped is True
+        assert inp.canonical_points == [
+            (1294, 915),  # Collect All fallback
+            (960, 915),   # Do All fallback
+            (1127, 915),  # Bulk OK fallback (must NOT skip!)
+            (626, 915),   # Close fallback
+        ]
+    finally:
+        logger.close()

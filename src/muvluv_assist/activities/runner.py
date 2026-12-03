@@ -366,13 +366,18 @@ class ExtracurricularRunner:
         extra = self._extracurricular_state()
         if extra is not None:
             done_count = extra.get("done_count")
-            unset_count = extra.get("unset_count")
             if isinstance(done_count, int) and done_count == 0:
                 self._collect_done = True
-            if isinstance(unset_count, int) and unset_count == 0:
-                self._dispatch_done = True
 
         need_collect = self.cfg.extracurricular.collect_all and not self._collect_done
+        if (
+            extra is not None
+            and not need_collect
+            and isinstance(extra.get("unset_count"), int)
+            and extra["unset_count"] == 0
+        ):
+            self._dispatch_done = True
+
         need_dispatch = self.cfg.extracurricular.do_all and not self._dispatch_done
 
         if need_collect:
@@ -391,7 +396,7 @@ class ExtracurricularRunner:
 
         if need_dispatch:
             if self._do_all_clicked:
-                if self._tick_ui_match is not None:
+                if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
                     # UI graph active without VolunteerBulkActivityWindow -> Do All had no unset slots.
                     self._dispatch_done = True
                 else:
@@ -509,12 +514,15 @@ class ExtracurricularRunner:
         if hasattr(self.input_ctrl, "get_ui"):
             try:
                 ui_payload = self.input_ctrl.get_ui()
-                if isinstance(ui_payload, dict):
+                if isinstance(ui_payload, dict) and ui_payload.get("ok"):
                     self._tick_ui_payload = ui_payload
-                self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
-                if self._tick_ui_match.state == ScreenState.PROMO_POPUP and obs.state not in (
-                    ScreenState.PROMO_POPUP,
-                    ScreenState.TRANSITION,
+                    self._tick_ui_match = resolve_ui_graph(
+                        ui_payload, self._tick_live_state
+                    )
+                if (
+                    self._tick_ui_match is not None
+                    and self._tick_ui_match.state == ScreenState.PROMO_POPUP
+                    and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
                 ):
                     obs = ScreenObservation(
                         state=ScreenState.PROMO_POPUP,
@@ -523,13 +531,15 @@ class ExtracurricularRunner:
                         ore=obs.ore,
                         header_text="UI Modal",
                     )
-                elif obs.state in (
-                    ScreenState.UNKNOWN,
-                    ScreenState.OUTSIDE_MAZE,
-                ) and self._tick_ui_match.state in (
-                    ScreenState.EXTRACURRICULAR,
-                    ScreenState.IDLE_ACTIVITY,
-                    ScreenState.OUTSIDE_MAZE,
+                elif (
+                    self._tick_ui_match is not None
+                    and obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
+                    and self._tick_ui_match.state
+                    in (
+                        ScreenState.EXTRACURRICULAR,
+                        ScreenState.IDLE_ACTIVITY,
+                        ScreenState.OUTSIDE_MAZE,
+                    )
                 ):
                     active_hdr = (
                         obs.header_text
