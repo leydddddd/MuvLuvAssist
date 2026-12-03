@@ -23,6 +23,7 @@ VALID_SIM_TOWERS = (
     "daily_then_all",
 )
 VALID_SIM_FORMATIONS = ("none", "attack", "defense", "balance")
+VALID_EXERCISE_DIFFICULTIES = ("highest", "normal", "hard", "expert", "legend", "endless")
 
 
 def _default_tune_up_queue() -> list[TuneUpRule]:
@@ -181,6 +182,41 @@ class SimulationConfig:
 
 
 @dataclass
+class ExtracurricularConfig:
+    """Extracurricular volunteer & idle mining activities configuration."""
+
+    enabled: bool = True
+    collect_all: bool = True
+    do_all: bool = True
+    allow_gem_refresh: bool = False
+    idle_mining_collect: bool = True
+    allow_gem_time_saving: bool = False
+
+
+@dataclass
+class ExercisesConfig:
+    """SchoolTacticalExercise mode configuration."""
+
+    difficulty: str = "highest"
+    auto_skip: bool = True
+    stop_on_zero_attempts: bool = True
+    max_defeat_retries: int = 1
+    auto_formation: str = "none"
+    equip_memory: bool = True
+
+
+@dataclass
+class DailyRoutineConfig:
+    """Daily Routine Sequencer stage toggles."""
+
+    run_extracurricular: bool = True
+    run_idle_mining: bool = True
+    run_simulation: bool = True
+    run_exercises: bool = True
+    run_maze_dive: bool = False
+
+
+@dataclass
 class AppConfig:
     """Top-level Maze Dive & Simulation Assistant configuration."""
 
@@ -197,6 +233,9 @@ class AppConfig:
     tune_up: TuneUpConfig = field(default_factory=TuneUpConfig)
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
+    extracurricular: ExtracurricularConfig = field(default_factory=ExtracurricularConfig)
+    exercises: ExercisesConfig = field(default_factory=ExercisesConfig)
+    daily: DailyRoutineConfig = field(default_factory=DailyRoutineConfig)
 
 
 def _deep_merge(
@@ -334,6 +373,17 @@ def _build_config(merged: dict[str, Any]) -> AppConfig:
         simulation=_construct_dataclass(
             SimulationConfig, _section_dict(merged, "simulation"), "simulation"
         ),
+        extracurricular=_construct_dataclass(
+            ExtracurricularConfig,
+            _section_dict(merged, "extracurricular"),
+            "extracurricular",
+        ),
+        exercises=_construct_dataclass(
+            ExercisesConfig, _section_dict(merged, "exercises"), "exercises"
+        ),
+        daily=_construct_dataclass(
+            DailyRoutineConfig, _section_dict(merged, "daily"), "daily"
+        ),
     )
 
 
@@ -401,6 +451,19 @@ def validate_config(cfg: AppConfig) -> None:
         )
     if cfg.simulation.max_defeat_retries < 0:
         raise ValueError("simulation.max_defeat_retries must be >= 0")
+
+    if cfg.exercises.difficulty not in VALID_EXERCISE_DIFFICULTIES:
+        raise ValueError(
+            f"Invalid exercises.difficulty {cfg.exercises.difficulty!r}; "
+            f"expected one of {VALID_EXERCISE_DIFFICULTIES}"
+        )
+    if cfg.exercises.auto_formation not in VALID_SIM_FORMATIONS:
+        raise ValueError(
+            f"Invalid exercises.auto_formation {cfg.exercises.auto_formation!r}; "
+            f"expected one of {VALID_SIM_FORMATIONS}"
+        )
+    if cfg.exercises.max_defeat_retries < 0:
+        raise ValueError("exercises.max_defeat_retries must be >= 0")
 
 
 def load_config(path: Path) -> AppConfig:

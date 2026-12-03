@@ -4,7 +4,18 @@ import tomllib
 from PIL import Image
 import pytest
 
-from muvluv_assist.config import AppConfig, SupportConfig, TuneUpRule, load_config
+from muvluv_assist.config import (
+    VALID_EXERCISE_DIFFICULTIES,
+    AppConfig,
+    DailyRoutineConfig,
+    ExercisesConfig,
+    ExtracurricularConfig,
+    SupportConfig,
+    TuneUpRule,
+    load_config,
+    save_config,
+    validate_config,
+)
 from muvluv_assist.logging_setup import AssistLogger
 
 
@@ -186,4 +197,73 @@ def test_load_config_rejects_non_mapping_root_and_sections(tmp_path, yaml_text: 
     with pytest.raises(ValueError):
         load_config(bad)
 
+
+def test_extracurricular_exercises_daily_config_defaults_and_validation(tmp_path):
+    assert VALID_EXERCISE_DIFFICULTIES == (
+        "highest",
+        "normal",
+        "hard",
+        "expert",
+        "legend",
+        "endless",
+    )
+
+    cfg = AppConfig()
+    assert isinstance(cfg.extracurricular, ExtracurricularConfig)
+    assert cfg.extracurricular.enabled is True
+    assert cfg.extracurricular.collect_all is True
+    assert cfg.extracurricular.do_all is True
+    assert cfg.extracurricular.allow_gem_refresh is False
+    assert cfg.extracurricular.idle_mining_collect is True
+    assert cfg.extracurricular.allow_gem_time_saving is False
+
+    assert isinstance(cfg.exercises, ExercisesConfig)
+    assert cfg.exercises.difficulty == "highest"
+    assert cfg.exercises.auto_skip is True
+    assert cfg.exercises.stop_on_zero_attempts is True
+    assert cfg.exercises.max_defeat_retries == 1
+    assert cfg.exercises.auto_formation == "none"
+    assert cfg.exercises.equip_memory is True
+
+    assert isinstance(cfg.daily, DailyRoutineConfig)
+    assert cfg.daily.run_extracurricular is True
+    assert cfg.daily.run_idle_mining is True
+    assert cfg.daily.run_simulation is True
+    assert cfg.daily.run_exercises is True
+    assert cfg.daily.run_maze_dive is False
+
+    # Round-trip save_config / load_config with custom values
+    cfg.extracurricular.collect_all = False
+    cfg.extracurricular.idle_mining_collect = False
+    cfg.exercises.difficulty = "expert"
+    cfg.exercises.max_defeat_retries = 2
+    cfg.exercises.auto_formation = "attack"
+    cfg.exercises.equip_memory = False
+    cfg.daily.run_maze_dive = True
+    cfg.daily.run_simulation = False
+
+    saved_path = tmp_path / "roundtrip.yaml"
+    save_config(cfg, saved_path)
+    reloaded = load_config(saved_path)
+    assert reloaded.extracurricular == cfg.extracurricular
+    assert reloaded.exercises == cfg.exercises
+    assert reloaded.daily == cfg.daily
+
+    # Validation checks
+    bad_diff = AppConfig(exercises=ExercisesConfig(difficulty="impossible"))
+    with pytest.raises(ValueError, match="exercises.difficulty"):
+        validate_config(bad_diff)
+
+    bad_formation = AppConfig(exercises=ExercisesConfig(auto_formation="speed"))
+    with pytest.raises(ValueError, match="exercises.auto_formation"):
+        validate_config(bad_formation)
+
+    bad_retries = AppConfig(exercises=ExercisesConfig(max_defeat_retries=-1))
+    with pytest.raises(ValueError, match="exercises.max_defeat_retries"):
+        validate_config(bad_retries)
+
+    bad_yaml = tmp_path / "bad_exercises.yaml"
+    bad_yaml.write_text("exercises:\n  difficulty: bogus\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exercises.difficulty"):
+        load_config(bad_yaml)
 
