@@ -171,6 +171,9 @@ def test_ocr_engine_custom_injection_and_enum_coverage():
         "OUTSIDE_MAZE",
         "SIM_HUB",
         "SIM_STAGE",
+        "EXTRACURRICULAR",
+        "IDLE_ACTIVITY",
+        "EXERCISES",
         "LOBBY",
         "QUEST_PREP",
         "COMBAT",
@@ -286,3 +289,166 @@ def test_scaled_resolution_and_ocr_call_budget(ocr_engine: OcrEngine):
     assert obs.progress == "2/5"
     assert obs.ore == 88
     assert counter.calls <= 5
+
+
+def test_ui_graph_extracurricular_idle_and_exercises_nodes():
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    # 1. Quest Hub (QuestTop) + Footer
+    quest_hub_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {"name": "Mining", "path": "GameUi/QuestTop/Container/Mining/Mining", "text": "Extracurricular Activities", "x": 420, "y": 540, "interactable": True},
+            {"name": "TacticExercises", "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises", "text": "Exercises", "x": 830, "y": 540, "interactable": True},
+            {"name": "SimulateBattle", "path": "GameUi/QuestTop/Container/SimulateBattle/SimulateBattle", "text": "Simulate Battle", "x": 1245, "y": 590, "interactable": True},
+            {"name": "HomeButton", "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton", "text": "Home", "x": 220, "y": 953, "interactable": True},
+            {"name": "QuestButton", "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton", "text": "Quest", "x": 1158, "y": 953, "interactable": True},
+        ],
+    }
+    quest_match = resolve_ui_graph(quest_hub_ui, {"in_battle": False})
+    assert quest_match.state == ScreenState.OUTSIDE_MAZE
+    assert quest_match.buttons["quest_extracurricular"] == (420, 540)
+    assert quest_match.buttons["quest_exercises"] == (830, 540)
+    assert quest_match.buttons["simulate_battle"] == (1245, 590)
+    assert quest_match.buttons["home_tab"] == (220, 953)
+    assert quest_match.buttons["quest_tab"] == (1158, 953)
+    assert "result_home" not in quest_match.buttons
+
+    # 2. Home (IdleActivity entry + Footer)
+    home_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {"name": "IdleActivityButton Variant", "path": "ContentPanelUi/Layout/IdleActivityButtonContainer/IdleActivityButton Variant", "text": "", "x": 1640, "y": 780, "interactable": True},
+            {"name": "HomeButton", "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton", "text": "Home", "x": 220, "y": 953, "interactable": True},
+            {"name": "QuestButton", "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton", "text": "Quest", "x": 1158, "y": 953, "interactable": True},
+        ],
+    }
+    home_match = resolve_ui_graph(home_ui, {"in_battle": False})
+    assert home_match.state == ScreenState.OUTSIDE_MAZE
+    assert home_match.buttons["home_idle_activity"] == (1640, 780)
+    assert home_match.buttons["home_tab"] == (220, 953)
+
+    # 3. VolunteerWindow (DialogCloseButton & Close BEFORE BackGround; must NOT be PROMO_POPUP)
+    volunteer_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {"name": "DialogCloseButton", "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton", "text": "", "x": 1490, "y": 140, "interactable": True},
+            {"name": "Cancel Button Variant", "path": "Frame/UnderCenter/Buttons/Cancel Button Variant", "text": "Close", "x": 620, "y": 870, "interactable": True},
+            {"name": "Ok Button Variant", "path": "Frame/UnderCenter/Buttons/Ok Button Variant", "text": "Collect All", "x": 960, "y": 870, "interactable": True},
+            {"name": "Custom First Button", "path": "Frame/UnderCenter/Buttons/Custom First Button", "text": "Do All", "x": 1300, "y": 870, "interactable": True},
+            {"name": "Scale Button Variant Update", "path": "Body/UpperRight/UpdateContainer/Scale Button Variant Update", "text": "100", "x": 1360, "y": 240, "interactable": True},
+            {"name": "Button", "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/Body/VolunteerScrollView Variant/Content/0/Button", "text": "", "x": 960, "y": 400, "interactable": True},
+            {"name": "Button", "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/Body/VolunteerScrollView Variant/Content/1/Button", "text": "", "x": 960, "y": 540, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/BackGround", "text": "", "x": 960, "y": 506, "interactable": True},
+        ],
+    }
+    vol_match = resolve_ui_graph(volunteer_ui, {"in_battle": False})
+    assert vol_match.state == ScreenState.EXTRACURRICULAR
+    assert vol_match.buttons["volunteer_collect_all"] == (960, 870)
+    assert vol_match.buttons["volunteer_do_all"] == (1300, 870)
+    assert vol_match.buttons["volunteer_refresh"] == (1360, 240)
+    assert vol_match.buttons["volunteer_close"] == (620, 870)
+    assert "popup_close" not in vol_match.buttons
+    assert vol_match.metadata["volunteer_refresh_cost"] == 100
+    assert vol_match.metadata["volunteer_cards_count"] == 2
+
+    # VolunteerWindow with only DialogCloseButton -> close_x maps to volunteer_close
+    volunteer_x_only = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {"name": "DialogCloseButton", "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton", "text": "", "x": 1490, "y": 140, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/BackGround", "text": "", "x": 960, "y": 506, "interactable": True},
+        ],
+    }
+    vol_x_match = resolve_ui_graph(volunteer_x_only, {"in_battle": False})
+    assert vol_x_match.state == ScreenState.EXTRACURRICULAR
+    assert vol_x_match.buttons["volunteer_close"] == (1490, 140)
+    assert "popup_close" not in vol_x_match.buttons
+
+    # 4. VolunteerBulkActivityWindow
+    bulk_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {"name": "Ok Button Variant", "path": "Frame/UnderCenter/Buttons/Ok Button Variant", "text": "OK", "x": 1120, "y": 760, "interactable": True},
+            {"name": "Cancel Button Variant", "path": "Frame/UnderCenter/Buttons/Cancel Button Variant", "text": "Close", "x": 800, "y": 760, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/VolunteerBulkActivityWindow/ModalFrame Variant/BackGround", "text": "", "x": 960, "y": 506, "interactable": True},
+        ],
+    }
+    bulk_match = resolve_ui_graph(bulk_ui, {"in_battle": False})
+    assert bulk_match.state == ScreenState.EXTRACURRICULAR
+    assert bulk_match.buttons["volunteer_bulk_ok"] == (1120, 760)
+    assert bulk_match.buttons["volunteer_bulk_cancel"] == (800, 760)
+    assert "popup_close" not in bulk_match.buttons
+
+    # 5. IdleActivityWindow (must NOT be PROMO_POPUP)
+    idle_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {"name": "DialogCloseButton", "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton", "text": "", "x": 1450, "y": 150, "interactable": True},
+            {"name": "Cancel Button Variant", "path": "Frame/UnderCenter/Buttons/Cancel Button Variant", "text": "Close", "x": 680, "y": 840, "interactable": True},
+            {"name": "Receive Button Variant", "path": "Frame/UnderCenter/Buttons/Receive Button Variant", "text": "Collect", "x": 1240, "y": 840, "interactable": True},
+            {"name": "TimeSaving Button Variant", "path": "Body/TimeSaving Button Variant", "text": "50", "x": 960, "y": 840, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/IdleActivityWindow/IdleActivityModalFrame Variant/BackGround", "text": "", "x": 960, "y": 506, "interactable": True},
+        ],
+    }
+    idle_match = resolve_ui_graph(idle_ui, {"in_battle": False})
+    assert idle_match.state == ScreenState.IDLE_ACTIVITY
+    assert idle_match.buttons["idle_collect"] == (1240, 840)
+    assert idle_match.buttons["idle_time_saving"] == (960, 840)
+    assert idle_match.buttons["idle_close"] == (680, 840)
+    assert "popup_close" not in idle_match.buttons
+    assert idle_match.metadata["idle_time_saving_cost"] == 50
+
+    # IdleActivityWindow with only DialogCloseButton -> close_x maps to idle_close
+    idle_x_only = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {"name": "DialogCloseButton", "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton", "text": "", "x": 1450, "y": 150, "interactable": True},
+            {"name": "BackGround", "path": "SafeArea/GameUi/IdleActivityWindow/IdleActivityModalFrame Variant/BackGround", "text": "", "x": 960, "y": 506, "interactable": True},
+        ],
+    }
+    idle_x_match = resolve_ui_graph(idle_x_only, {"in_battle": False})
+    assert idle_x_match.state == ScreenState.IDLE_ACTIVITY
+    assert idle_x_match.buttons["idle_close"] == (1450, 150)
+    assert "popup_close" not in idle_x_match.buttons
+
+    # RewardModalWindow stacked on top of IdleActivityWindow -> PROMO_POPUP
+    idle_plus_reward_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": idle_ui["buttons"]
+        + [
+            {"name": "Ok Button Variant", "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant", "text": "OK", "x": 960, "y": 915, "interactable": True},
+        ],
+    }
+    reward_over_idle = resolve_ui_graph(idle_plus_reward_ui, {"in_battle": False})
+    assert reward_over_idle.state == ScreenState.PROMO_POPUP
+    assert reward_over_idle.buttons["popup_close"] == (960, 915)
+
+    # 6. SchoolTacticalExercise (Exercises; must NOT be SIM_STAGE)
+    exercises_ui = {
+        "ok": True,
+        "active_screen": "SchoolTacticalExercise",
+        "buttons": [
+            {"name": "Button", "path": "SafeArea/GameUi/SchoolTacticalExercise/Rewards/SchoolTacticalExerciseRewardCell (0)/Button", "text": "", "x": 450, "y": 720, "interactable": True},
+            {"name": "Scale Button Variant Preparation", "path": "Footer/Scale Button Variant Preparation", "text": "Ready", "x": 1720, "y": 940, "interactable": True},
+            {"name": "Scale Button Variant Exchange", "path": "Header/Scale Button Variant Exchange", "text": "Exchange", "x": 1480, "y": 120, "interactable": True},
+            {"name": "RightArrow", "path": "Center/MiddleRight/Container/RightArrow", "text": "", "x": 1840, "y": 506, "interactable": True},
+            {"name": "Scale Button Variant Ranking", "path": "Center/MiddleRight/ButtonContainer/Scale Button Variant Ranking", "text": "Ranking", "x": 1680, "y": 240, "interactable": True},
+        ],
+    }
+    ex_match = resolve_ui_graph(exercises_ui, {"in_battle": False})
+    assert ex_match.state == ScreenState.EXERCISES
+    assert ex_match.buttons["exercises_ready"] == (1720, 940)
+    assert ex_match.buttons["exercises_exchange"] == (1480, 120)
+    assert ex_match.buttons["exercises_right_arrow"] == (1840, 506)
+    assert ex_match.buttons["exercises_ranking"] == (1680, 240)
+    assert "sim_ready" not in ex_match.buttons
+    assert "arrow_right" not in ex_match.buttons

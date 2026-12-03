@@ -72,6 +72,9 @@ class ScreenState(str, Enum):
     OUTSIDE_MAZE = "OUTSIDE_MAZE"
     SIM_HUB = "SIM_HUB"
     SIM_STAGE = "SIM_STAGE"
+    EXTRACURRICULAR = "EXTRACURRICULAR"
+    IDLE_ACTIVITY = "IDLE_ACTIVITY"
+    EXERCISES = "EXERCISES"
     LOBBY = "LOBBY"
     QUEST_PREP = "QUEST_PREP"
     COMBAT = "COMBAT"
@@ -251,6 +254,10 @@ def classify_screen(
             area=read_int_cached(START_AREA_DIGITS_BOX),
             header_text=badge,
         )
+    if "extracurricular" in badge_lower:
+        return ScreenObservation(state=ScreenState.EXTRACURRICULAR, header_text=badge)
+    if "tactical exercises" in badge_lower or "exercises" in badge_lower:
+        return ScreenObservation(state=ScreenState.EXERCISES, header_text=badge)
     if set(re.findall(r"[a-z]+", badge_lower)) & _OUTSIDE_BADGES:
         return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text=badge)
 
