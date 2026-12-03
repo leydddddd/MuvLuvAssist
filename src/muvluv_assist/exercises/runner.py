@@ -53,6 +53,8 @@ _EXERCISES_RIGHT_ARROW_PT: tuple[int, int] = (1810, 651)
 _RESULT_HOME_PT: tuple[int, int] = (238, 943)
 
 _EXERCISES_READY_BTN_BOX = Box(1545, 785, 1840, 875)
+_EXERCISES_DIFFICULTY_BOX = Box(1180, 140, 1780, 320)
+_MAX_DIFFICULTY_CYCLE_STEPS = 5
 
 _AUTO_FORMATION_POINTS: dict[str, tuple[int, int]] = {
     "attack": SIM_AUTO_FORM_ATTACK_PT,
@@ -62,6 +64,10 @@ _AUTO_FORMATION_POINTS: dict[str, tuple[int, int]] = {
 
 _ZERO_ATTEMPTS_RE = re.compile(r"\b0\s*(?:attempts?|/\s*[1-9]\d*)\b", re.IGNORECASE)
 _STUCK_REPEAT_LIMIT = 25
+
+
+def _is_real_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
 
 
 class ExercisesRunner:
@@ -114,6 +120,7 @@ class ExercisesRunner:
         self._unknown_wait_logged: bool = False
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
+        self._difficulty_cycle_steps: int = 0
 
     def _ui_btn(self, key: str) -> tuple[int, int] | None:
         if self._tick_ui_match is None:
@@ -121,29 +128,36 @@ class ExercisesRunner:
         return self._tick_ui_match.buttons.get(key)
 
     def _exercises_state(self) -> dict[str, Any] | None:
-        ex = (self._tick_live_state or {}).get("exercises")
+        st = self._tick_live_state
+        if not isinstance(st, dict) or st.get("memory_db_ready") is False:
+            return None
+        ex = st.get("exercises")
         return ex if isinstance(ex, dict) else None
 
     def _exercises_attempts_left(self) -> tuple[int | None, str]:
         ex = self._exercises_state()
-        if ex is not None and isinstance(ex.get("attempts_left"), int):
+        if ex is not None and _is_real_int(ex.get("attempts_left")):
             return ex["attempts_left"], "MemoryDB"
         return None, "OCR"
 
     def _update_panel(self, state_label: str) -> None:
         ex = self._exercises_state()
         tactic_id = ex.get("active_tactic_id") if ex is not None else None
-        area_str = f"Tactic {tactic_id}" if isinstance(tactic_id, int) else self.cfg.exercises.difficulty
+        area_str = (
+            f"Tactic {tactic_id}"
+            if _is_real_int(tactic_id)
+            else self.cfg.exercises.difficulty
+        )
         attempts_left = ex.get("attempts_left") if ex is not None else None
         try_limit = ex.get("daily_try_limit") if ex is not None else None
-        if isinstance(attempts_left, int) and isinstance(try_limit, int):
+        if _is_real_int(attempts_left) and _is_real_int(try_limit):
             progress_str = f"{attempts_left}/{try_limit}"
-        elif isinstance(attempts_left, int):
+        elif _is_real_int(attempts_left):
             progress_str = str(attempts_left)
         else:
             progress_str = str(self.completed_runs)
         best_dmg = ex.get("best_damage") if ex is not None else None
-        ore_str = str(best_dmg) if isinstance(best_dmg, int) else "-"
+        ore_str = str(best_dmg) if _is_real_int(best_dmg) else "-"
         self.logger.update_panel(
             run_num=self.run_num,
             area=area_str,
@@ -336,7 +350,7 @@ class ExercisesRunner:
         attempts_left, att_src = self._exercises_attempts_left()
         ready_pt = self._ui_btn("exercises_ready")
         if self.cfg.exercises.stop_on_zero_attempts:
-            if isinstance(attempts_left, int):
+            if _is_real_int(attempts_left):
                 out_of_attempts = attempts_left <= 0
             else:
                 att_src = "OCR"
@@ -349,15 +363,56 @@ class ExercisesRunner:
                 self.stopped = True
                 return "STOP"
 
+        target_diff = self.cfg.exercises.difficulty.strip().lower()
+        if target_diff != "highest":
+            diff_ocr = self.ocr.read_text(
+                crop_canonical(bgr, _EXERCISES_DIFFICULTY_BOX)
+            ).lower()
+            ui_texts = (
+                self._tick_ui_match.raw_by_text.keys()
+                if self._tick_ui_match is not None
+                else ()
+            )
+            matched = target_diff in diff_ocr or any(target_diff in t for t in ui_texts)
+            if not matched:
+                if self._difficulty_cycle_steps < _MAX_DIFFICULTY_CYCLE_STEPS:
+                    arrow_src = self._click_node(
+                        hwnd,
+                        client_size,
+                        "exercises_right_arrow",
+                        _EXERCISES_RIGHT_ARROW_PT,
+                    )
+                    if arrow_src is None:
+                        return "WAIT"
+                    self._difficulty_cycle_steps += 1
+                    self.logger.status(
+                        f"[Exercises #{self.run_num}] [{arrow_src}] "
+                        f"Selecting difficulty '{target_diff}' -> clicking Right Arrow "
+                        f"({self._difficulty_cycle_steps}/{_MAX_DIFFICULTY_CYCLE_STEPS})"
+                    )
+                    return f"Exercises -> cycle difficulty ({target_diff})"
+                self.logger.status(
+                    f"[Exercises #{self.run_num}] [OCR] Difficulty '{target_diff}' "
+                    f"not matched after {_MAX_DIFFICULTY_CYCLE_STEPS} steps -> using current selection"
+                )
+
         ready_src = self._click_node(hwnd, client_size, "exercises_ready", _EXERCISES_READY_PT)
         if ready_src is None:
             return "WAIT"
-        if isinstance(attempts_left, int):
+        self._difficulty_cycle_steps = 0
+        if _is_real_int(attempts_left):
             tag = "MemoryDB/UI" if ready_src == "UI" else "MemoryDB"
         else:
             tag = ready_src
+        ex = self._exercises_state()
+        seq = ex.get("first_difficult_sequence") if ex is not None else None
+        diff_note = (
+            f" (highest seq={seq})"
+            if target_diff == "highest" and _is_real_int(seq)
+            else ""
+        )
         self.logger.status(
-            f"[Exercises #{self.run_num}] [{tag}] Clicking Ready"
+            f"[Exercises #{self.run_num}] [{tag}] Clicking Ready{diff_note}"
         )
         return "Exercises -> Ready"
 
@@ -498,6 +553,9 @@ class ExercisesRunner:
         return "WAIT"
 
     def _handle_victory(self, hwnd: int, client_size: tuple[int, int]) -> str:
+        src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
+        if src is None:
+            return "WAIT"
         self._last_skip_click_at = None
         self._last_battle_at = self._monotonic()
         self._defeat_count = 0
@@ -505,9 +563,6 @@ class ExercisesRunner:
         self._empty_team_auto_pending = False
         self.completed_runs += 1
         self.run_num += 1
-        src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
-        if src is None:
-            return "WAIT"
         self.logger.status(
             f"[Exercises #{self.run_num - 1}] [{src}] VICTORY -> clicking Next"
         )
@@ -662,6 +717,8 @@ class ExercisesRunner:
         self._unknown_wait_logged = False
         if obs.state != ScreenState.COMBAT:
             self._combat_wait_logged = False
+        if obs.state != ScreenState.EXERCISES:
+            self._difficulty_cycle_steps = 0
 
         self._update_panel(obs.state.value)
 

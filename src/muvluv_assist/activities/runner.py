@@ -35,6 +35,16 @@ _IDLE_CLOSE_PT: tuple[int, int] = (960, 915)
 _STUCK_REPEAT_LIMIT = 25
 
 
+def _is_real_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _memory_tag(src: str, has_memory: bool) -> str:
+    if has_memory:
+        return "MemoryDB/UI" if src == "UI" else "MemoryDB"
+    return src
+
+
 class ExtracurricularRunner:
     """Drives Extracurricular (VolunteerWindow) and Idle Mining (IdleActivityWindow) FSM."""
 
@@ -91,6 +101,7 @@ class ExtracurricularRunner:
         self._unknown_wait_logged: bool = False
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
+        self._bulk_wait_polls: int = 0
 
     @property
     def phase(self) -> str:
@@ -119,18 +130,41 @@ class ExtracurricularRunner:
             return ""
         return str(self._tick_ui_payload.get("active_screen") or "").strip().lower()
 
+    def _is_memory_db_ready(self) -> bool:
+        st = self._tick_live_state
+        if not isinstance(st, dict):
+            return False
+        return st.get("memory_db_ready") is not False
+
     def _extracurricular_state(self) -> dict[str, Any] | None:
+        if not self._is_memory_db_ready():
+            return None
         extra = (self._tick_live_state or {}).get("extracurricular")
         return extra if isinstance(extra, dict) else None
 
+    @staticmethod
+    def _extra_slot_counts(extra: dict[str, Any]) -> tuple[int, int, int] | None:
+        done_count = extra.get("done_count")
+        doing_count = extra.get("doing_count")
+        unset_count = extra.get("unset_count")
+        if not (_is_real_int(done_count) and _is_real_int(unset_count)):
+            return None
+        doing_val = doing_count if _is_real_int(doing_count) else 0
+        total_slots = done_count + doing_val + unset_count
+        if total_slots <= 0:
+            return None
+        return done_count, doing_val, unset_count
+
     def _mining_state(self) -> dict[str, Any] | None:
+        if not self._is_memory_db_ready():
+            return None
         mining = (self._tick_live_state or {}).get("mining")
         return mining if isinstance(mining, dict) else None
 
     def _update_panel(self, state_label: str) -> None:
         mining = self._mining_state()
         pts = mining.get("point") if mining is not None else None
-        ore_str = str(pts) if isinstance(pts, int) else "-"
+        ore_str = str(pts) if _is_real_int(pts) else "-"
         progress_str = (
             f"C:{self._collected_count} D:{self._dispatched_count} "
             f"I:{self._idle_collected_count}"
@@ -261,28 +295,30 @@ class ExtracurricularRunner:
     ) -> str:
         if not self.done_extracurricular:
             extra = self._extracurricular_state()
-            if extra is not None:
-                done_count = extra.get("done_count")
-                unset_count = extra.get("unset_count")
-                if isinstance(done_count, int) and isinstance(unset_count, int):
-                    needs_collect = self.cfg.extracurricular.collect_all and done_count > 0
-                    needs_dispatch = self.cfg.extracurricular.do_all and unset_count > 0
-                    if not needs_collect and not needs_dispatch:
-                        self.done_extracurricular = True
-                        self.logger.status(
-                            f"[Extracurricular] [MemoryDB] Already complete "
-                            f"(done={done_count}, unset={unset_count}) -> skipping"
-                        )
-                        if self.done_idle:
-                            self.stopped = True
-                            return "STOP"
+            counts = self._extra_slot_counts(extra) if extra is not None else None
+            if counts is not None:
+                done_count, _, unset_count = counts
+                needs_collect = self.cfg.extracurricular.collect_all and done_count > 0
+                needs_dispatch = self.cfg.extracurricular.do_all and unset_count > 0
+                if not needs_collect and not needs_dispatch:
+                    self.done_extracurricular = True
+                    self.logger.status(
+                        f"[Extracurricular] [MemoryDB] Already complete "
+                        f"(done={done_count}, unset={unset_count}) -> skipping"
+                    )
+                    if self.done_idle:
+                        self.stopped = True
+                        return "STOP"
+
+        is_quest_hub = (
+            self._ui_btn("quest_extracurricular") is not None
+            or self._ui_btn("quest_exercises") is not None
+            or self._ui_btn("simulate_battle") is not None
+            or "quest" in obs.header_text.lower()
+            or self._active_ui_screen() == "questtop"
+        )
 
         if not self.done_extracurricular:
-            is_quest_hub = (
-                self._ui_btn("quest_extracurricular") is not None
-                or "quest" in obs.header_text.lower()
-                or self._active_ui_screen() == "questtop"
-            )
             if is_quest_hub:
                 src = self._click_node(
                     hwnd, client_size, "quest_extracurricular", _QUEST_MINING_PT
@@ -302,9 +338,11 @@ class ExtracurricularRunner:
             return "Nav -> Quest tab"
 
         is_home = (
-            self._ui_btn("home_idle_activity") is not None
-            or "home" in obs.header_text.lower()
-            or self._active_ui_screen() == "home"
+            not is_quest_hub
+            and (
+                self._ui_btn("home_idle_activity") is not None
+                or "home" in obs.header_text.lower()
+            )
         )
         if is_home:
             src = self._click_node(
@@ -330,7 +368,12 @@ class ExtracurricularRunner:
             self._ui_btn("volunteer_bulk_ok") is not None
             or self._ui_btn("volunteer_bulk_cancel") is not None
         ):
-            if self.cfg.extracurricular.do_all and not self.done_extracurricular:
+            self._bulk_wait_polls = 0
+            if (
+                self.cfg.extracurricular.do_all
+                and not self.done_extracurricular
+                and not self._dispatch_done
+            ):
                 src = self._click_node(
                     hwnd, client_size, "volunteer_bulk_ok", _VOLUNTEER_BULK_OK_PT
                 )
@@ -364,18 +407,12 @@ class ExtracurricularRunner:
             return "Extracurricular -> Close"
 
         extra = self._extracurricular_state()
-        if extra is not None:
-            done_count = extra.get("done_count")
-            if isinstance(done_count, int) and done_count == 0:
-                self._collect_done = True
+        counts = self._extra_slot_counts(extra) if extra is not None else None
+        if counts is not None and counts[0] == 0:
+            self._collect_done = True
 
         need_collect = self.cfg.extracurricular.collect_all and not self._collect_done
-        if (
-            extra is not None
-            and not need_collect
-            and isinstance(extra.get("unset_count"), int)
-            and extra["unset_count"] == 0
-        ):
+        if counts is not None and not need_collect and counts[2] == 0:
             self._dispatch_done = True
 
         need_dispatch = self.cfg.extracurricular.do_all and not self._dispatch_done
@@ -388,7 +425,7 @@ class ExtracurricularRunner:
                 return "WAIT"
             self._collect_done = True
             self._collected_count += 1
-            tag = f"MemoryDB/{src}" if extra is not None else src
+            tag = _memory_tag(src, counts is not None)
             self.logger.status(
                 f"[Extracurricular] [{tag}] VolunteerWindow -> clicking Collect All"
             )
@@ -397,8 +434,20 @@ class ExtracurricularRunner:
         if need_dispatch:
             if self._do_all_clicked:
                 if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
-                    # UI graph active without VolunteerBulkActivityWindow -> Do All had no unset slots.
-                    self._dispatch_done = True
+                    unset_count = counts[2] if counts is not None else None
+                    if _is_real_int(unset_count) and unset_count > 0:
+                        if self._bulk_wait_polls < 5:
+                            self._bulk_wait_polls += 1
+                            self.logger.debug(
+                                "[Extracurricular] [MemoryDB/UI] Waiting for VolunteerBulkActivityWindow "
+                                f"(unset_count={unset_count}, poll={self._bulk_wait_polls}/5)"
+                            )
+                            return "WAIT"
+                        self._do_all_clicked = False
+                        self._bulk_wait_polls = 0
+                    else:
+                        # UI graph active without VolunteerBulkActivityWindow -> Do All had no unset slots.
+                        self._dispatch_done = True
                 else:
                     src = self._click_node(
                         hwnd, client_size, "volunteer_bulk_ok", _VOLUNTEER_BULK_OK_PT
@@ -411,14 +460,15 @@ class ExtracurricularRunner:
                         f"[Extracurricular] [{src}] VolunteerBulkActivityWindow -> clicking OK"
                     )
                     return "Extracurricular -> Bulk OK"
-            else:
+            if not self._dispatch_done and not self._do_all_clicked:
                 src = self._click_node(
                     hwnd, client_size, "volunteer_do_all", _VOLUNTEER_DO_ALL_PT
                 )
                 if src is None:
                     return "WAIT"
                 self._do_all_clicked = True
-                tag = f"MemoryDB/{src}" if extra is not None else src
+                self._bulk_wait_polls = 0
+                tag = _memory_tag(src, counts is not None)
                 self.logger.status(
                     f"[Extracurricular] [{tag}] VolunteerWindow -> clicking Do All"
                 )
@@ -430,7 +480,7 @@ class ExtracurricularRunner:
         self.done_extracurricular = True
         if self.done_idle:
             self.stopped = True
-        tag = f"MemoryDB/{src}" if extra is not None else src
+        tag = _memory_tag(src, counts is not None)
         self.logger.status(
             f"[Extracurricular] [{tag}] VolunteerWindow -> clicking Close"
         )
@@ -457,9 +507,9 @@ class ExtracurricularRunner:
         self._idle_collect_clicked = True
         self._idle_collected_count += 1
         mining = self._mining_state()
-        tag = f"MemoryDB/{src}" if mining is not None else src
+        tag = _memory_tag(src, mining is not None)
         lvl = mining.get("current_level") if mining is not None else None
-        lvl_note = f" (Lv.{lvl})" if isinstance(lvl, int) else ""
+        lvl_note = f" (Lv.{lvl})" if _is_real_int(lvl) else ""
         self.logger.status(
             f"[IdleMining] [{tag}] IdleActivityWindow -> clicking Collect{lvl_note}"
         )
@@ -469,6 +519,11 @@ class ExtracurricularRunner:
         """Execute a single capture -> classify -> act cycle."""
         if self.stopped:
             return "STOP"
+        if not self.done_idle and not hasattr(self.input_ctrl, "get_ui"):
+            self.done_idle = True
+            self.logger.status(
+                "[IdleMining] [OCR] Idle Mining skipped (Direct Bridge UI required)"
+            )
         if self.done_extracurricular and self.done_idle:
             self.stopped = True
             return "STOP"
@@ -541,15 +596,32 @@ class ExtracurricularRunner:
                         ScreenState.OUTSIDE_MAZE,
                     )
                 ):
-                    active_hdr = (
-                        obs.header_text
-                        if obs.state == ScreenState.OUTSIDE_MAZE
+                    if (
+                        obs.state == ScreenState.OUTSIDE_MAZE
                         and self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
                         and obs.header_text
-                        else (
-                            str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
+                    ):
+                        active_hdr = obs.header_text
+                    else:
+                        raw_screen = str(
+                            (self._tick_ui_payload or {}).get("active_screen") or "UI Graph"
                         )
-                    )
+                        if (
+                            self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                            and (
+                                self._ui_btn("quest_extracurricular") is not None
+                                or self._ui_btn("quest_exercises") is not None
+                                or self._ui_btn("simulate_battle") is not None
+                            )
+                        ):
+                            active_hdr = "QuestTop"
+                        elif (
+                            raw_screen.strip().lower() == "home"
+                            and self._ui_btn("home_idle_activity") is None
+                        ):
+                            active_hdr = "UI Graph"
+                        else:
+                            active_hdr = raw_screen
                     obs = ScreenObservation(
                         state=self._tick_ui_match.state,
                         area=obs.area,
@@ -558,6 +630,7 @@ class ExtracurricularRunner:
                         header_text=active_hdr,
                     )
             except Exception:
+                self._tick_ui_payload = None
                 self._tick_ui_match = None
 
         self.last_state = obs.state

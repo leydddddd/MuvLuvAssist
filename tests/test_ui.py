@@ -638,3 +638,23 @@ def test_maze_worker_mode_dispatch_and_version(tmp_path: Path, monkeypatch):
         ("simulation", 1),
         ("maze", 1),
     ]
+
+
+def test_format_main_status_handles_none_and_memory_db_not_ready():
+    txt = MainWindow._format_main_status(
+        {
+            "ok": True,
+            "memory_db_ready": False,
+            "extracurricular": {"done_count": None, "doing_count": None, "unset_count": None},
+            "mining": {"current_level": None, "point": None},
+            "simulation": {"attempts_left": {"aggressive": None}},
+            "exercises": {"attempts_left": None, "daily_try_limit": None, "best_damage": None},
+        }
+    )
+    assert "MemoryDB not ready" in txt
+    assert "None" not in txt
+    assert "done=?, doing=?, unset=?" in txt
+    assert "Lv.?" in txt
+    assert "Points: ?" in txt
+    assert "aggressive:?" in txt
+    assert "attempts=?/?" in txt

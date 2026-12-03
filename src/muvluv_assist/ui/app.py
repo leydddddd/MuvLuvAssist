@@ -1220,14 +1220,20 @@ class MainWindow(QMainWindow):
         if not isinstance(state, dict):
             return "MemoryDB /state unavailable (ensure game + bridge plugin are running)."
 
+        def _fmt(val: object, default: str = "?") -> str:
+            return default if val is None else str(val)
+
         lines: list[str] = []
+        if state.get("memory_db_ready") is False:
+            lines.append("MemoryDB not ready (waiting for game initialization).")
+
         extra = state.get("extracurricular")
         if isinstance(extra, dict):
             lines.append(
                 "Extracurricular: "
-                f"done={extra.get('done_count', '?')}, "
-                f"doing={extra.get('doing_count', '?')}, "
-                f"unset={extra.get('unset_count', '?')}"
+                f"done={_fmt(extra.get('done_count'))}, "
+                f"doing={_fmt(extra.get('doing_count'))}, "
+                f"unset={_fmt(extra.get('unset_count'))}"
             )
         else:
             lines.append("Extracurricular: unavailable")
@@ -1235,8 +1241,8 @@ class MainWindow(QMainWindow):
         mining = state.get("mining")
         if isinstance(mining, dict):
             lines.append(
-                f"Idle Mining: Lv.{mining.get('current_level', '?')} | "
-                f"Points: {mining.get('point', '?')}"
+                f"Idle Mining: Lv.{_fmt(mining.get('current_level'))} | "
+                f"Points: {_fmt(mining.get('point'))}"
             )
         else:
             lines.append("Idle Mining: unavailable")
@@ -1248,12 +1254,10 @@ class MainWindow(QMainWindow):
                 parts = []
                 for tname, tinfo in towers.items():
                     if isinstance(tinfo, dict):
-                        att = tinfo.get("attempts_left")
-                        att_str = "?" if att is None else str(att)
-                        parts.append(f"{tname}:{att_str}")
+                        parts.append(f"{tname}:{_fmt(tinfo.get('attempts_left'))}")
                 lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
             elif isinstance(sim.get("attempts_left"), dict):
-                parts = [f"{k}:{v}" for k, v in sim["attempts_left"].items()]
+                parts = [f"{k}:{_fmt(v)}" for k, v in sim["attempts_left"].items()]
                 lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
             else:
                 lines.append("Simulation: connected")
@@ -1262,10 +1266,10 @@ class MainWindow(QMainWindow):
 
         ex = state.get("exercises")
         if isinstance(ex, dict):
-            att = ex.get("attempts_left", "?")
-            limit = ex.get("daily_try_limit", "?")
+            att = _fmt(ex.get("attempts_left"))
+            limit = _fmt(ex.get("daily_try_limit"))
             best = ex.get("best_damage")
-            best_str = str(best) if best is not None else "-"
+            best_str = "-" if best is None else str(best)
             lines.append(f"Exercises: attempts={att}/{limit} | Best Damage: {best_str}")
         else:
             lines.append("Exercises: unavailable")

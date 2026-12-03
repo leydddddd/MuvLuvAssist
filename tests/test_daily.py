@@ -12,13 +12,19 @@ from muvluv_assist.config import (
     AppConfig,
     DailyRoutineConfig,
     ExtracurricularConfig,
+    RunnerConfig,
+    SimulationConfig,
+    StartAreaConfig,
     WindowConfig,
 )
 from muvluv_assist.daily.runner import DailyRoutineRunner
 from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.runner import MazeRunner
 from muvluv_assist.vision.ocr import OcrEngine
-from muvluv_assist.vision.roi import CANONICAL_SIZE
-from tests.test_runner import FakeWindowController, RecordingInput
+from muvluv_assist.vision.roi import CANONICAL_SIZE, SIM_BACK_PT
+from tests.test_exercises import _exercises_ui, _make_exercises_frame
+from tests.test_runner import FakeWindowController, RecordingInput, _make_lobby_frame
+from tests.test_simulation import _make_sim_hub_frame, _make_sim_stage_frame
 
 
 @pytest.fixture(scope="module")
@@ -394,5 +400,202 @@ def test_daily_routine_real_subrunners_clean_exhaustion_continues_next_phase(
         assert summary["phases"] == ["extracurricular", "simulation", "exercises"]
         assert summary["simulation"] == 0
         assert summary["exercises"] == 0
+    finally:
+        logger.close()
+
+
+def test_daily_routine_cross_phase_handoff_from_sim_stage_and_exercises_to_maze(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    """DailyRoutineRunner backs out of SIM_STAGE before Exercises and out of EXERCISES before Maze."""
+    back_btn = {
+        "name": "BackButton",
+        "path": "HeaderUi/LeftTop/Title/BackButton",
+        "text": "",
+        "x": 72,
+        "y": 52,
+        "interactable": True,
+    }
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "Exercises",
+                "x": 1480,
+                "y": 605,
+                "interactable": True,
+            },
+            {
+                "name": "MazeDive",
+                "path": "GameUi/QuestTop/Container/MazeDive",
+                "text": "MAZE DIVE",
+                "x": 1577,
+                "y": 400,
+                "interactable": True,
+            },
+        ],
+    }
+    frames = [
+        _make_sim_stage_frame(5, "0 attempts left"),                   # 0: Phase 2 stops on SIM_STAGE, then _return_to_hub clicks Back
+        _make_sim_hub_frame(),                                         # 1: _return_to_hub clicks Back -> Quest
+        _make_outside_frame("Quest"),                                  # 2: _return_to_hub done; Phase 3 clicks TacticExercises
+        _make_exercises_frame("0 attempts left", disabled_btn=True),   # 3: Phase 3 stops on EXERCISES; _return_to_hub clicks Back
+        _make_outside_frame("Quest"),                                  # 4: _return_to_hub done; Phase 4 clicks MAZE DIVE
+        _make_lobby_frame(20),                                         # 5: Phase 4 reaches Lobby
+    ]
+    uis = [
+        {"ok": True, "active_screen": "BattleSimulation", "buttons": [back_btn]},
+        {"ok": True, "active_screen": "BattleSimulation", "buttons": [back_btn]},
+        quest_ui,
+        _exercises_ui() | {"buttons": _exercises_ui()["buttons"] + [back_btn]},
+        quest_ui,
+        {"ok": True, "active_screen": "Home", "buttons": []},
+    ]
+    win_ctrl = FakeWindowController(frames)
+
+    class HandoffBridgeInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "in_battle": False,
+                "simulation": {
+                    "towers": {
+                        "aggressive": {"current_stage": 5, "attempts_left": 0, "is_open_today": True}
+                    }
+                },
+                "exercises": {
+                    "attempts_left": 1 if win_ctrl.idx == 2 else 0,
+                    "daily_try_limit": 2,
+                },
+            }
+
+        def get_ui(self) -> dict[str, Any]:
+            return uis[win_ctrl.idx]
+
+    inp = HandoffBridgeInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(tower="aggressive", stop_on_zero_attempts=True),
+        start_area=StartAreaConfig(mode="current"),
+        daily=DailyRoutineConfig(
+            run_extracurricular=False,
+            run_idle_mining=False,
+            run_simulation=True,
+            run_exercises=True,
+            run_maze_dive=True,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_handoff")
+    try:
+        runner = DailyRoutineRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps_per_phase=2)
+        assert summary["cancelled"] is False
+        assert summary["phases"] == ["simulation", "exercises", "maze_dive"]
+        assert inp.canonical_points == [
+            (72, 52),     # _return_to_hub: SIM_STAGE -> SIM_HUB
+            (72, 52),     # _return_to_hub: SIM_HUB -> Quest
+            (1480, 605),  # ExercisesRunner: Quest -> TacticExercises
+            (72, 52),     # _return_to_hub: EXERCISES -> Quest
+            (1577, 400),  # MazeRunner: Quest -> MAZE DIVE
+            (1720, 830),  # MazeRunner: Lobby -> Prepare
+        ]
+    finally:
+        logger.close()
+
+    # MazeRunner started directly on EXERCISES must NOT raise KeyError and must back out cleanly
+    win_maze = FakeWindowController([_make_exercises_frame("0 attempts left", disabled_btn=True)])
+    inp_maze = RecordingInput(on_click=lambda _xy: win_maze.advance())
+    logger_maze = AssistLogger(tmp_path / "logs_maze_exercises")
+    try:
+        maze_runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_maze,
+            inp_maze,
+            ocr_engine,
+            logger_maze,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = maze_runner.step_once()
+        assert "Back out" in res
+        assert inp_maze.canonical_points == [SIM_BACK_PT]
+    finally:
+        logger_maze.close()
+
+
+def test_daily_routine_f8_pause_then_f9_stop_mid_phase(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    pressed: set[int] = set()
+    launched: list[str] = []
+
+    class PauseThenStopSim:
+        def __init__(self, cfg, window_ctrl, input_ctrl, ocr, logger, *, hotkey_checker=None, sleep_fn=None, monotonic_fn=None):
+            self._hotkey_checker = hotkey_checker
+            self.stopped = False
+            launched.append("simulation")
+
+        def run(self, *, max_steps=None):
+            # Press F8 (0x77) pause first, verify stop is still False, then press F9 (0x78) stop
+            pressed.add(0x77)
+            assert self._hotkey_checker(0x77) is True
+            assert self._hotkey_checker(0x78) is False
+            pressed.clear()
+            pressed.add(0x78)
+            if self._hotkey_checker(0x78):
+                self.stopped = True
+            return 0
+
+    class ShouldNotLaunch:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("Exercises must not run after F8 pause -> F9 stop")
+
+    cfg = AppConfig(
+        runner=RunnerConfig(pause_hotkey="F8", stop_hotkey="F9"),
+        daily=DailyRoutineConfig(
+            run_extracurricular=False,
+            run_idle_mining=False,
+            run_simulation=True,
+            run_exercises=True,
+            run_maze_dive=False,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_f8_f9")
+    try:
+        import muvluv_assist.daily.runner as daily_mod
+
+        orig_sim = daily_mod.SimulationRunner
+        orig_ex = daily_mod.ExercisesRunner
+        daily_mod.SimulationRunner = PauseThenStopSim  # type: ignore[misc]
+        daily_mod.ExercisesRunner = ShouldNotLaunch  # type: ignore[misc]
+        try:
+            runner = DailyRoutineRunner(
+                cfg,
+                FakeWindowController([]),
+                RecordingInput(),
+                ocr_engine,
+                logger,
+                hotkey_checker=lambda vk: vk in pressed,
+                sleep_fn=lambda _s: None,
+            )
+            summary = runner.run()
+            assert runner.stopped is True
+            assert summary["cancelled"] is True
+            assert launched == ["simulation"]
+            assert summary["phases"] == []
+        finally:
+            daily_mod.SimulationRunner = orig_sim  # type: ignore[misc]
+            daily_mod.ExercisesRunner = orig_ex  # type: ignore[misc]
     finally:
         logger.close()

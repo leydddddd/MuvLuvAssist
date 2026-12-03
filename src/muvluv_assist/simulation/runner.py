@@ -146,8 +146,15 @@ class SimulationRunner:
             return None
         return self._tick_ui_match.buttons.get(key)
 
+    @staticmethod
+    def _is_real_int(val: Any) -> bool:
+        return isinstance(val, int) and not isinstance(val, bool)
+
     def _tower_state(self, tower: str) -> dict[str, Any] | None:
-        sim = (self._tick_live_state or {}).get("simulation")
+        st = self._tick_live_state
+        if not isinstance(st, dict) or st.get("memory_db_ready") is False:
+            return None
+        sim = st.get("simulation")
         if not isinstance(sim, dict):
             return None
         towers = sim.get("towers")
@@ -157,11 +164,13 @@ class SimulationRunner:
 
     def _tower_attempts_left(self, tower: str) -> tuple[int | None, str]:
         t = self._tower_state(tower)
-        if t is not None and isinstance(t.get("attempts_left"), int):
+        if t is not None and self._is_real_int(t.get("attempts_left")):
             return t["attempts_left"], "MemoryDB"
-        sim_attempts = ((self._tick_live_state or {}).get("simulation") or {}).get("attempts_left")
-        if isinstance(sim_attempts, dict) and isinstance(sim_attempts.get(tower), int):
-            return sim_attempts[tower], "MemoryDB"
+        st = self._tick_live_state
+        if isinstance(st, dict) and st.get("memory_db_ready") is not False:
+            sim_attempts = (st.get("simulation") or {}).get("attempts_left")
+            if isinstance(sim_attempts, dict) and self._is_real_int(sim_attempts.get(tower)):
+                return sim_attempts[tower], "MemoryDB"
         return None, "OCR"
 
     def _tower_is_open(self, tower: str) -> bool | None:
@@ -172,16 +181,16 @@ class SimulationRunner:
 
     def _tower_stage(self, tower: str) -> tuple[int | None, str]:
         t = self._tower_state(tower)
-        if t is not None and isinstance(t.get("current_stage"), int) and t["current_stage"] > 0:
+        if t is not None and self._is_real_int(t.get("current_stage")) and t["current_stage"] > 0:
             return t["current_stage"], "MemoryDB"
         if self._tick_ui_match is not None:
             tower_stages = self._tick_ui_match.metadata.get("sim_tower_stages")
             if isinstance(tower_stages, dict):
                 st = tower_stages.get(tower)
-                if isinstance(st, int) and st > 0:
+                if self._is_real_int(st) and st > 0:
                     return st, "UI"
             cells = self._tick_ui_match.metadata.get("sim_stages")
-            if isinstance(cells, list) and cells and isinstance(cells[0], int) and cells[0] > 0:
+            if isinstance(cells, list) and cells and self._is_real_int(cells[0]) and cells[0] > 0:
                 return cells[0], "UI"
         return None, "OCR"
 

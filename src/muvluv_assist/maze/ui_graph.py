@@ -221,7 +221,12 @@ def resolve_ui_graph(
             mapped.setdefault("volunteer_bulk_cancel", (x, y))
         elif (
             is_volunteer_btn
-            or (ctx.has_volunteer_window and not ctx.has_volunteer_bulk and not is_reward_btn)
+            or (
+                ctx.has_volunteer_window
+                and not ctx.has_volunteer_bulk
+                and not ctx.has_reward_modal
+                and not is_reward_btn
+            )
         ) and txt == "close":
             mapped.setdefault("volunteer_close", (x, y))
         elif name == "receive button variant" or (
@@ -233,7 +238,10 @@ def resolve_ui_graph(
             parsed = _parse_int_text(txt)
             if parsed is not None:
                 idle_time_saving_cost = parsed
-        elif (is_idle_btn or (ctx.has_idle_activity and not is_reward_btn)) and txt == "close":
+        elif (
+            is_idle_btn
+            or (ctx.has_idle_activity and not ctx.has_reward_modal and not is_reward_btn)
+        ) and txt == "close":
             mapped.setdefault("idle_close", (x, y))
         elif txt == "prepare" or "preparationbutton" in path:
             mapped.setdefault("prepare", (x, y))

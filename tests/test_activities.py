@@ -689,3 +689,298 @@ def test_unavailable_ui_graph_still_clicks_bulk_ok_via_ocr_fallback(
         ]
     finally:
         logger.close()
+
+
+def test_questtop_with_active_screen_home_does_not_misidentify_as_home(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    """After closing VolunteerWindow, QuestTop reporting active_screen='Home' must click HomeButton first."""
+    questtop_as_home_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "Mining",
+                "path": "GameUi/QuestTop/Container/Mining/Mining",
+                "text": "Extracurricular Activities",
+                "x": 1580,
+                "y": 784,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 220,
+                "y": 953,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1158,
+                "y": 953,
+                "interactable": True,
+            },
+        ],
+    }
+    ui_seq = [
+        _volunteer_ui(),
+        questtop_as_home_ui,
+        _home_ui(),
+        _idle_ui(),
+        _idle_ui(),
+    ]
+    frames = [
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Quest"),
+        _make_outside_frame("Home"),
+        _make_blank_frame(),
+        _make_blank_frame(),
+    ]
+    win_ctrl = FakeWindowController(frames)
+    inp = ScriptedBridgeInput(
+        ui_seq,
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 0, "doing_count": 3, "unset_count": 0},
+                "mining": {"current_level": 8, "point": 300},
+            }
+        ],
+        win_ctrl=win_ctrl,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(
+            enabled=True, collect_all=True, do_all=True, idle_mining_collect=True
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_questtop_home")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=10)
+        assert summary == {"collected": 0, "dispatched": 0, "idle_collected": 1}
+        assert inp.canonical_points == [
+            (620, 870),   # VolunteerWindow -> Close
+            (220, 953),   # QuestTop (with active_screen="Home") -> HomeButton (NOT (1484, 712)!)
+            (1640, 780),  # Home -> IdleActivityButton Variant
+            (1240, 840),  # Idle -> Collect
+            (680, 840),   # Idle -> Close
+        ]
+        assert (1484, 712) not in inp.canonical_points
+    finally:
+        logger.close()
+
+
+def test_memorydb_not_ready_and_zero_total_slots_do_not_fast_skip(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # Case A: memory_db_ready=False -> must NOT trust MemoryDB counts or fast-skip
+    ui_seq = [_quest_ui(), _volunteer_ui(), _volunteer_ui(), _volunteer_bulk_ui(), _volunteer_ui()]
+    win_a = FakeWindowController([_make_blank_frame() for _ in ui_seq])
+    inp_a = ScriptedBridgeInput(
+        ui_seq,
+        state_sequence=[
+            {
+                "ok": True,
+                "memory_db_ready": False,
+                "extracurricular": {"done_count": 0, "doing_count": 3, "unset_count": 0},
+            }
+        ],
+        win_ctrl=win_a,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger_a = AssistLogger(tmp_path / "logs_not_ready")
+    try:
+        runner_a = ExtracurricularRunner(
+            cfg,
+            win_a,
+            inp_a,
+            ocr_engine,
+            logger_a,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_a._extracurricular_state() is None
+        summary_a = runner_a.run(max_steps=10)
+        assert summary_a == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert inp_a.canonical_points[0] == (1580, 784)  # Entered Mining instead of skipping
+    finally:
+        logger_a.close()
+
+    # Case B: all slot counts 0 (total_slots == 0) -> must NOT fast-skip
+    win_b = FakeWindowController([_make_blank_frame() for _ in ui_seq])
+    inp_b = ScriptedBridgeInput(
+        ui_seq,
+        state_sequence=[
+            {
+                "ok": True,
+                "memory_db_ready": True,
+                "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 0},
+            }
+        ],
+        win_ctrl=win_b,
+    )
+    logger_b = AssistLogger(tmp_path / "logs_zero_slots")
+    try:
+        runner_b = ExtracurricularRunner(
+            cfg,
+            win_b,
+            inp_b,
+            ocr_engine,
+            logger_b,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary_b = runner_b.run(max_steps=10)
+        assert summary_b == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert inp_b.canonical_points[0] == (1580, 784)
+    finally:
+        logger_b.close()
+
+
+def test_bulk_ok_guard_and_wait_while_bulk_window_opens_and_allowed_log_tags(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    # After Do All is clicked, VolunteerWindow appears for 1 tick with unset_count=2 before
+    # VolunteerBulkActivityWindow opens; after Bulk OK, Bulk window lingers 1 tick before VolunteerWindow.
+    ui_seq = [
+        _volunteer_ui(),       # Collect All
+        _volunteer_ui(),       # Do All
+        _volunteer_ui(),       # Bulk window hasn't opened yet while unset_count=2 -> WAIT!
+        _volunteer_bulk_ui(),  # Bulk OK
+        _volunteer_bulk_ui(),  # Still open after _dispatch_done=True -> must click Cancel/Close, NOT OK again!
+        _volunteer_ui(),       # Close VolunteerWindow
+    ]
+    state_seq = [
+        {"ok": True, "extracurricular": {"done_count": 1, "doing_count": 0, "unset_count": 2}},
+        {"ok": True, "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 2}},
+        {"ok": True, "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 2}},
+        {"ok": True, "extracurricular": {"done_count": 0, "doing_count": 0, "unset_count": 2}},
+        {"ok": True, "extracurricular": {"done_count": 0, "doing_count": 2, "unset_count": 0}},
+        {"ok": True, "extracurricular": {"done_count": 0, "doing_count": 2, "unset_count": 0}},
+    ]
+    win_ctrl = FakeWindowController([_make_blank_frame() for _ in ui_seq])
+    inp = ScriptedBridgeInput(ui_seq, state_sequence=state_seq, win_ctrl=win_ctrl)
+    # On tick index 2 (WAIT), manually advance so next tick sees _volunteer_bulk_ui
+    orig_get_ui = inp.get_ui
+
+    def _get_ui_with_wait_advance() -> dict[str, Any]:
+        res = orig_get_ui()
+        if inp.step_idx == 2:
+            inp.step_idx = 3
+            win_ctrl.advance()
+        return res
+
+    inp.get_ui = _get_ui_with_wait_advance  # type: ignore[method-assign]
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger = AssistLogger(tmp_path / "logs_bulk_guard")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=10)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 0}
+        assert inp.canonical_points == [
+            (960, 870),   # Collect All
+            (1300, 870),  # Do All
+            (1120, 760),  # Bulk OK (clicked ONCE only)
+            (800, 760),   # Bulk Cancel/Close on lingering frame (NOT OK again!)
+            (620, 870),   # Volunteer Close
+        ]
+    finally:
+        logger.close()
+
+    # Check allowed log tags when MemoryDB is present with OCR fallback (no UI buttons)
+    class StateOnlyInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "extracurricular": {"done_count": 1, "doing_count": 0, "unset_count": 1},
+            }
+
+        def get_ui(self) -> dict[str, Any]:
+            return {"ok": False}
+
+    frames = [
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+        _make_outside_frame("Extracurricular"),
+    ]
+    win2 = FakeWindowController(frames)
+    inp2 = StateOnlyInput(on_click=lambda _xy: win2.advance())
+    logger2 = AssistLogger(tmp_path / "logs_tags")
+    try:
+        runner2 = ExtracurricularRunner(
+            cfg,
+            win2,
+            inp2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner2.run(max_steps=10)
+        status_text = (tmp_path / "logs_tags" / "status.log").read_text(encoding="utf-8")
+        assert "[MemoryDB/OCR]" not in status_text
+        assert "[MemoryDB]" in status_text
+    finally:
+        logger2.close()
+
+
+def test_idle_mining_skipped_cleanly_without_bridge_ui(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    win_ctrl = FakeWindowController([_make_outside_frame("Home")])
+    inp = RecordingInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(
+            enabled=False,
+            idle_mining_collect=True,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_idle_no_ui")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=5)
+        assert summary == {"collected": 0, "dispatched": 0, "idle_collected": 0}
+        assert runner.done_idle is True
+        assert runner.stopped is True
+        assert inp.canonical_points == []
+        log_text = (tmp_path / "logs_idle_no_ui" / "status.log").read_text(encoding="utf-8")
+        assert "[OCR] Idle Mining skipped (Direct Bridge UI required)" in log_text
+    finally:
+        logger.close()

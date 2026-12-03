@@ -452,3 +452,77 @@ def test_ui_graph_extracurricular_idle_and_exercises_nodes():
     assert ex_match.buttons["exercises_ranking"] == (1680, 240)
     assert "sim_ready" not in ex_match.buttons
     assert "arrow_right" not in ex_match.buttons
+
+
+def test_ui_graph_stacked_reward_modal_close_does_not_map_to_volunteer_or_idle_close():
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    stacked_idle_close = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/IdleActivityWindow/IdleActivityModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 680,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "Close Button",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Close Button",
+                "text": "Close",
+                "x": 960,
+                "y": 915,
+                "interactable": True,
+            },
+        ],
+    }
+    match = resolve_ui_graph(stacked_idle_close, {"in_battle": False})
+    assert match.state == ScreenState.PROMO_POPUP
+    assert match.buttons["popup_close"] == (960, 915)
+    assert "idle_close" not in match.buttons
+
+    stacked_volunteer_close = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 620,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Close Button",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Close Button",
+                "text": "Close",
+                "x": 960,
+                "y": 915,
+                "interactable": True,
+            },
+        ],
+    }
+    match_v = resolve_ui_graph(stacked_volunteer_close, {"in_battle": False})
+    assert match_v.state == ScreenState.PROMO_POPUP
+    assert match_v.buttons["popup_close"] == (960, 915)
+    assert "volunteer_close" not in match_v.buttons

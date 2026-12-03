@@ -72,6 +72,7 @@ def _make_exercises_frame(
     attempts_text: str | None = None,
     *,
     disabled_btn: bool = False,
+    difficulty_text: str | None = None,
 ) -> Image.Image:
     img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
     draw = ImageDraw.Draw(img)
@@ -81,6 +82,9 @@ def _make_exercises_frame(
     draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
     draw.text((140, 32), "Tactical Exercises", fill=(30, 40, 60), font=font_md)
     draw.rectangle((180, 260, 1720, 820), fill=(240, 244, 250))
+    if difficulty_text:
+        draw.rectangle((1180, 140, 1780, 320), fill=(245, 248, 252))
+        draw.text((1260, 200), difficulty_text, fill=(25, 35, 55), font=font_lg)
     btn_fill = (80, 40, 50) if disabled_btn else (245, 70, 145)
     draw.rectangle((1545, 785, 1840, 875), fill=btn_fill)
     draw.text((1640, 810), "Ready", fill=(255, 255, 255), font=font_lg)
@@ -700,5 +704,206 @@ def test_exercises_battle_pacing_and_stop_hotkey(
         pressed_keys.add(0x78)  # F9 stop hotkey
         assert runner.step_once() == "STOP"
         assert runner.stopped is True
+    finally:
+        logger.close()
+
+
+def test_exercises_difficulty_cycling_and_bounded_retries(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    frames = [
+        _make_exercises_frame("1 attempt left", difficulty_text="Normal"),
+        _make_exercises_frame("1 attempt left", difficulty_text="Hard"),
+        _make_exercises_frame("1 attempt left", difficulty_text="Legend"),
+    ]
+    uis = [_exercises_ui(), _exercises_ui(), _exercises_ui()]
+    win_ctrl = FakeWindowController(frames)
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "exercises": {"attempts_left": 1}},
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(difficulty="legend"),
+    )
+    logger = AssistLogger(tmp_path / "logs_diff")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert "cycle difficulty" in runner.step_once().lower()
+        assert "cycle difficulty" in runner.step_once().lower()
+        assert runner.step_once() == "Exercises -> Ready"
+        assert inp.canonical_points == [
+            (1815, 650),  # exercises_right_arrow (Normal -> Hard)
+            (1815, 650),  # exercises_right_arrow (Hard -> Legend)
+            (1700, 835),  # Ready
+        ]
+    finally:
+        logger.close()
+
+    # Bounded retries (max 5 right-arrow clicks) when target difficulty never matches, using fallback coords
+    frames2 = [_make_exercises_frame("1 attempt left", difficulty_text="Normal")] * 7
+    win2 = FakeWindowController(frames2)
+    inp2 = RecordingInput(on_click=lambda _xy: win2.advance())
+    cfg2 = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(difficulty="endless"),
+    )
+    logger2 = AssistLogger(tmp_path / "logs_diff_cap")
+    try:
+        runner2 = ExercisesRunner(
+            cfg2,
+            win2,
+            inp2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        for _ in range(5):
+            assert "cycle difficulty" in runner2.step_once().lower()
+        assert runner2.step_once() == "Exercises -> Ready"
+        assert inp2.canonical_points == [(1810, 651)] * 5 + [(1693, 831)]
+    finally:
+        logger2.close()
+
+
+def test_exercises_victory_cooldown_does_not_double_increment_or_exit_early(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    class CooldownOnceInput(RecordingInput):
+        def __init__(self, win_ctrl: FakeWindowController) -> None:
+            self.allow_click = False
+            self.win_ctrl = win_ctrl
+            super().__init__(on_click=lambda _xy: win_ctrl.advance())
+
+        def click_client(
+            self,
+            hwnd: int,
+            canonical_xy: tuple[int, int],
+            client_size: tuple[int, int],
+        ) -> bool:
+            if not self.allow_click:
+                return False
+            return super().click_client(hwnd, canonical_xy, client_size)
+
+    win_ctrl = FakeWindowController([_make_victory_frame(), _make_victory_frame()])
+    inp = CooldownOnceInput(win_ctrl)
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        runner=RunnerConfig(max_runs=1),
+    )
+    logger = AssistLogger(tmp_path / "logs_cooldown")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "WAIT"
+        assert runner.completed_runs == 0
+        assert runner.run_num == 1
+        assert runner.stopped is False
+
+        inp.allow_click = True
+        assert runner.step_once() == "Victory -> Next"
+        assert runner.completed_runs == 1
+        assert runner.run_num == 2
+        assert runner.stopped is True
+        assert inp.canonical_points == [_NEXT_CTA_PT]
+    finally:
+        logger.close()
+
+
+def test_exercises_memory_db_ready_false_falls_back_to_ocr(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    win_ctrl = FakeWindowController([_make_exercises_frame("1 attempt left", disabled_btn=False)])
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {
+            "ok": True,
+            "memory_db_ready": False,
+            "exercises": {"attempts_left": 0},
+        },
+        ui_fn=lambda: _exercises_ui(),
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(stop_on_zero_attempts=True),
+    )
+    logger = AssistLogger(tmp_path / "logs_ex_not_ready")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner._exercises_state() is None
+        assert runner.step_once() == "Exercises -> Ready"
+        assert runner.stopped is False
+        assert inp.canonical_points == [(1700, 835)]
+    finally:
+        logger.close()
+
+
+def test_exercises_victory_with_coexisting_skip_button_and_in_battle_not_hijacked(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    result_with_skip = {
+        "ok": True,
+        "active_screen": "Result",
+        "buttons": _result_ui()["buttons"]
+        + [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1802,
+                "y": 96,
+                "interactable": True,
+            },
+        ],
+    }
+    win_ctrl = FakeWindowController([_make_victory_frame()])
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": True, "exercises": {"attempts_left": 1}},
+        ui_fn=lambda: result_with_skip,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        runner=RunnerConfig(max_runs=1),
+    )
+    logger = AssistLogger(tmp_path / "logs_victory_skip")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Victory -> Next"
+        assert runner.completed_runs == 1
+        assert inp.canonical_points == [(1725, 932)]
     finally:
         logger.close()

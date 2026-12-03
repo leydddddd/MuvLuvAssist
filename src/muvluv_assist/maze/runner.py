@@ -49,6 +49,7 @@ from muvluv_assist.vision.roi import (
     PROMO_OK_CENTER,
     QUEST_MAZE_DIVE_PT,
     ROUTE_SELECT_BTN_PT,
+    SIM_BACK_PT,
     TUNEUP_DONE_PT,
     TUNEUP_EXIT_CONFIRM_BODY_BOX,
     TUNEUP_EXIT_CONFIRM_OK_PT,
@@ -62,6 +63,18 @@ _NEXT_CTA_PT: tuple[int, int] = (1720, 935)
 _TITLE_TOUCH_PT: tuple[int, int] = (960, 870)
 _SIGNIN_CLOSE_PT: tuple[int, int] = (960, 760)
 _MAZE_MODE_NORMAL_PT: tuple[int, int] = (720, 500)
+_VOLUNTEER_CLOSE_PT: tuple[int, int] = (626, 915)
+_IDLE_CLOSE_PT: tuple[int, int] = (960, 915)
+
+_NON_MAZE_BACKOUT_STATES = frozenset(
+    {
+        ScreenState.EXTRACURRICULAR,
+        ScreenState.IDLE_ACTIVITY,
+        ScreenState.EXERCISES,
+        ScreenState.SIM_STAGE,
+        ScreenState.SIM_HUB,
+    }
+)
 
 _NAMED_VK_MAP: dict[str, int] = {
     "ESC": 0x1B,
@@ -877,6 +890,30 @@ class MazeRunner:
         )
         return f"Tune-up complete (ore={remaining_ore})"
 
+    def _back_out_non_maze_screen(
+        self,
+        state: ScreenState,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        btns = self._tick_ui_match.buttons if self._tick_ui_match is not None else {}
+        if state == ScreenState.EXTRACURRICULAR:
+            ui_pt = btns.get("volunteer_close") or btns.get("popup_close")
+            fallback = _VOLUNTEER_CLOSE_PT
+        elif state == ScreenState.IDLE_ACTIVITY:
+            ui_pt = btns.get("idle_close") or btns.get("popup_close")
+            fallback = _IDLE_CLOSE_PT
+        else:
+            ui_pt = btns.get("back") or btns.get("result_home")
+            fallback = SIM_BACK_PT
+        btn_src = "UI" if ui_pt is not None else "OCR"
+        if not self._click(hwnd, ui_pt or fallback, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Nav] [{btn_src}] Unexpected {state.value} in MazeRunner -> backing out"
+        )
+        return f"Back out -> {state.value}"
+
     def step_once(self) -> str:
         """Poll hotkeys, capture and classify one frame, and perform at most one FSM action."""
         self._poll_hotkeys()
@@ -928,8 +965,11 @@ class MazeRunner:
                     maze_st = st.get("maze") or {}
                     live_area = maze_st.get("area")
                     live_ore = maze_st.get("ore")
-                    if isinstance(live_area, int) and live_area > 0 and (
-                        obs.area is None or obs.state == ScreenState.LOBBY
+                    if (
+                        isinstance(live_area, int)
+                        and not isinstance(live_area, bool)
+                        and live_area > 0
+                        and (obs.area is None or obs.state == ScreenState.LOBBY)
                     ):
                         self._area_source = "MemoryDB"
                         obs = ScreenObservation(
@@ -941,7 +981,11 @@ class MazeRunner:
                         )
                     else:
                         self._area_source = "OCR"
-                    if isinstance(live_ore, int) and live_ore >= 0:
+                    if (
+                        isinstance(live_ore, int)
+                        and not isinstance(live_ore, bool)
+                        and live_ore >= 0
+                    ):
                         self._ore_source = "MemoryDB"
                         obs = ScreenObservation(
                             state=obs.state,
@@ -968,6 +1012,17 @@ class MazeRunner:
                         progress=obs.progress,
                         ore=obs.ore,
                         header_text="UI Modal",
+                    )
+                elif (
+                    obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
+                    and self._tick_ui_match.state in _NON_MAZE_BACKOUT_STATES
+                ):
+                    obs = ScreenObservation(
+                        state=self._tick_ui_match.state,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text="UI Graph",
                     )
             except Exception:
                 self._tick_ui_match = None
@@ -1027,7 +1082,18 @@ class MazeRunner:
             ScreenState.SEARCH_RESULTS: lambda: self._handle_search_results(info.hwnd, client_size),
             ScreenState.TUNE_UP: lambda: self._handle_tune_up(bgr, info.hwnd, client_size),
         }
-        action_result = handlers[obs.state]()
+        handler = handlers.get(obs.state)
+        if handler is None:
+            if obs.state in _NON_MAZE_BACKOUT_STATES:
+                action_result = self._back_out_non_maze_screen(
+                    obs.state, info.hwnd, client_size
+                )
+            else:
+                if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
+                    return "STOP"
+                return "WAIT"
+        else:
+            action_result = handler()
         if action_result in ("WAIT", "STOP", "PAUSED") or obs.state in (
             ScreenState.COMBAT,
             ScreenState.TUNE_UP,
