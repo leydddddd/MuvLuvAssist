@@ -210,7 +210,23 @@ class TuneUpSpender:
             return None
 
     def read_ore(self, bgr: np.ndarray, live_state: dict[str, Any] | None = None) -> int | None:
-        """Read the current Tatsumiya Ore balance, preferring live MemoryDB over OCR."""
+        """Read the current Tatsumiya Ore balance.
+
+        On the Tune-up screen, ``MazeState.OreAmount`` in MemoryDB can remain frozen at the
+        end-of-run Ore obtained even after upgrades spend Ore. Read the live on-screen Ore
+        pill first when OCR is available, and fall back to MemoryDB if OCR cannot read it.
+        """
+        if self.ocr is not None:
+            img = _validate_bgr(bgr)
+            val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
+            if val is None:
+                tight = crop_canonical(img, Box(1755, 48, 1850, 102))
+                padded = cv2.copyMakeBorder(tight, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
+                val = self.ocr.read_int(padded)
+            if val is not None:
+                self._ore_source = "OCR"
+                return val
+
         st = live_state if live_state is not None else self._get_live_state()
         if st:
             maze_st = st.get("maze") or {}
@@ -218,14 +234,7 @@ class TuneUpSpender:
             if isinstance(live_ore, int):
                 self._ore_source = "MemoryDB"
                 return live_ore
-        self._ore_source = "OCR"
-        img = _validate_bgr(bgr)
-        val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
-        if val is not None:
-            return val
-        tight = crop_canonical(img, Box(1755, 48, 1850, 102))
-        padded = cv2.copyMakeBorder(tight, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
-        return self.ocr.read_int(padded)
+        return None
 
     def read_multiplier(self, bgr: np.ndarray) -> str:
         """Read and normalize the active Multiplier pill label (`x1`, `x10`, `Max`, etc.)."""
@@ -1007,9 +1016,10 @@ class TuneUpSpender:
             last_level = card.level_text
 
             cur_lv, max_lv = parse_level_ratio(card.level_text)
+            is_x1 = stepped_down or _normalize_multiplier(target_mult).lower() == "x1"
             recorded_cost = (
                 card.cost
-                if (card.cost is not None and card.cost > 0 and _normalize_multiplier(target_mult).lower() == "x1")
+                if (card.cost is not None and card.cost > 0 and is_x1)
                 else None
             )
             if self.tracker is not None and self.cfg.use_tracker:
