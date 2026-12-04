@@ -141,3 +141,43 @@ def test_maze_runner_direct_bridge_skips_without_waiting_for_visual_skip_button(
     res = runner._handle_combat(black_bgr, hwnd=1, client_size=(1920, 1013), now=10.0)
     assert res == "Combat -> SKIP"
     assert bridge.skip_calls == 1
+
+
+def test_maze_runner_uses_memorydb_min_hp_without_ocr(monkeypatch):
+    from muvluv_assist.maze.policies import RouteNode
+    from muvluv_assist.vision.roi import Box
+
+    nodes = [
+        RouteNode("RISKY_BATTLE", (500, 220), Box(400, 120, 600, 320), False),
+        RouteNode("REST", (500, 440), Box(400, 340, 600, 540), False),
+    ]
+    monkeypatch.setattr("muvluv_assist.maze.runner.detect_route_nodes", lambda _b, _o: nodes)
+
+    def _boom(_b, _o):
+        raise AssertionError("OCR read_lowest_squad_hp should not be called when MemoryDB provides min_hp_pct")
+
+    monkeypatch.setattr("muvluv_assist.maze.runner.read_lowest_squad_hp", _boom)
+
+    clicks: list[tuple[int, int]] = []
+
+    class _FakeInput:
+        def click_client(self, _hwnd, pt, _client_size):
+            clicks.append(pt)
+            return True
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    cfg = AppConfig()
+    cfg.route.rest_hp_threshold = 60
+    runner = MazeRunner(cfg=cfg, window_ctrl=None, input_ctrl=_FakeInput(), ocr=None, logger=_DummyLogger())
+    runner._tick_live_state = {"maze": {"min_hp_pct": 35, "avg_hp_pct": 50, "alive_count": 4}}
+
+    res = runner._handle_select_route(np.zeros((1013, 1920, 3), dtype=np.uint8), 1, (1920, 1013))
+    assert res == "Route select REST"
+    assert runner._last_min_hp_pct == 35
+    assert clicks == [(500, 440)]

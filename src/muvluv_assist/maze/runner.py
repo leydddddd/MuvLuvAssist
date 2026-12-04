@@ -622,6 +622,9 @@ class MazeRunner:
                 for row in db.tables.get("MazeRelicMaster", []):
                     rid = row.get("Id")
                     name = str(row.get("Name") or "").strip()
+                    if not name and isinstance(row.get("Names"), dict):
+                        names_map = row["Names"]
+                        name = str(names_map.get("2") or names_map.get(2) or next(iter(names_map.values()), "")).strip()
                     if rid is not None and name:
                         self._relic_names_by_id[int(rid)] = name
             except Exception:
@@ -670,7 +673,14 @@ class MazeRunner:
         client_size: tuple[int, int],
     ) -> str:
         nodes = detect_route_nodes(bgr, self.ocr)
-        min_hp = read_lowest_squad_hp(bgr, self.ocr)
+        live_maze = (self._tick_live_state or {}).get("maze") or {}
+        live_min_hp = live_maze.get("min_hp_pct")
+        if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
+            min_hp = max(0, min(100, live_min_hp))
+            hp_src = "MemoryDB"
+        else:
+            min_hp = read_lowest_squad_hp(bgr, self.ocr)
+            hp_src = "OCR"
         self._last_min_hp_pct = min_hp
         chosen = choose_route_node(nodes, min_hp, self.cfg.route)
         select_pt = (

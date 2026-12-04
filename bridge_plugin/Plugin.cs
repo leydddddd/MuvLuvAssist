@@ -852,6 +852,10 @@ public class BridgeBehaviour : MonoBehaviour
         int? area = null;
         string progress = null;
         int? ore = null;
+        int? minHpPct = null;
+        int? avgHpPct = null;
+        int aliveCount = 0;
+        var squadHpPcts = new List<int>();
         var relicIds = new List<long>();
         var tuneupLevels = new Dictionary<long, int>();
         var attemptsLeft = new Dictionary<string, int>();
@@ -879,6 +883,39 @@ public class BridgeBehaviour : MonoBehaviour
                         {
                             if (st.Relics[i] != null)
                                 relicIds.Add(st.Relics[i].RelicMasterId);
+                        }
+                    }
+                    if (st.Characters != null && st.Characters.Length > 0)
+                    {
+                        var positioned = new List<int>();
+                        var allHps = new List<int>();
+                        for (int i = 0; i < st.Characters.Length; i++)
+                        {
+                            var mc = st.Characters[i];
+                            if (mc == null) continue;
+                            float rawHp = mc.HpPercent;
+                            int pct = rawHp <= 1.0f ? (int)Math.Round(rawHp * 100.0f) : (int)Math.Round(rawHp);
+                            if (pct < 0) pct = 0;
+                            if (pct > 100) pct = 100;
+                            allHps.Add(pct);
+                            if (mc.Position.HasValue)
+                                positioned.Add(pct);
+                        }
+                        var activeHps = positioned.Count > 0 ? positioned : allHps;
+                        if (activeHps.Count > 0)
+                        {
+                            squadHpPcts.AddRange(activeHps);
+                            int minV = 100;
+                            int sumV = 0;
+                            for (int i = 0; i < activeHps.Count; i++)
+                            {
+                                int v = activeHps[i];
+                                if (v > 0) aliveCount++;
+                                if (v < minV) minV = v;
+                                sumV += v;
+                            }
+                            minHpPct = minV;
+                            avgHpPct = sumV / activeHps.Count;
                         }
                     }
                     if (st.MazeLevelMasterId.HasValue && db != null && db.MazeLevelsMaster != null)
@@ -1277,7 +1314,11 @@ public class BridgeBehaviour : MonoBehaviour
                 progress,
                 ore,
                 relic_ids = relicIds,
-                tuneup_levels = tuneupLevels
+                tuneup_levels = tuneupLevels,
+                min_hp_pct = minHpPct,
+                avg_hp_pct = avgHpPct,
+                alive_count = aliveCount,
+                squad_hp_pcts = squadHpPcts
             },
             simulation = new
             {
