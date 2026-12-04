@@ -10,6 +10,13 @@ datas = [
     ("mascot.png", "."),
     ("scripts/setup_local_rdp.ps1", "scripts"),
 ]
+for _bridge_dll in (
+    Path("bridge_plugin/bin/Release/net6.0/MuvLuvBridge.dll"),
+    Path("bridge_plugin/bin/Debug/net6.0/MuvLuvBridge.dll"),
+):
+    if _bridge_dll.is_file():
+        datas.append((str(_bridge_dll), "."))
+        break
 binaries = []
 hiddenimports = []
 

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
     QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -46,6 +47,7 @@ from PySide6.QtWidgets import (
 
 from muvluv_assist import __version__
 from muvluv_assist.activities.runner import ExtracurricularRunner
+from muvluv_assist.bridge_installer import detect_game_dir, install_bridge_plugin
 from muvluv_assist.config import (
     VALID_EXERCISE_DIFFICULTIES,
     AppConfig,
@@ -1628,6 +1630,11 @@ class MainWindow(QMainWindow):
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
+        self.bridge_install_plugin_btn = QPushButton("Install / Update Bridge Plugin...", battle_box)
+        self.bridge_install_plugin_btn.setObjectName("ActionSecondary")
+        self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
+        battle_layout.addWidget(self.bridge_install_plugin_btn)
+
         layout.addWidget(battle_box)
         self._update_bridge_options_enabled()
         layout.addStretch(1)
@@ -1636,7 +1643,15 @@ class MainWindow(QMainWindow):
 
     def _update_bridge_options_enabled(self) -> None:
         is_bridge = str(self.execution_mode_combo.currentData() or "") == "direct_bridge"
-        self.bridge_options_box.setEnabled(is_bridge)
+        self.bridge_options_box.setEnabled(True)
+        for widget in (
+            self.bridge_bypass_skip_check,
+            self.bridge_time_scale_spin,
+            self.bridge_min_interval_spin,
+            self.bridge_toggle_noa_btn,
+        ):
+            widget.setEnabled(is_bridge)
+        self.bridge_install_plugin_btn.setEnabled(True)
 
     def _build_team_solver_page(self) -> QScrollArea:
         from muvluv_assist.data.master_db import load_master_db
@@ -2568,6 +2583,24 @@ class MainWindow(QMainWindow):
             self.append_log(f"[INFO] NoaDebugger visible={res.get('noa_debugger_visible')}")
         except Exception as exc:
             QMessageBox.warning(self, "Direct Bridge", str(exc))
+
+    def _install_bridge_plugin_clicked(self) -> None:
+        detected = detect_game_dir()
+        start_dir = str(detected) if detected is not None else ""
+        chosen_dir = QFileDialog.getExistingDirectory(
+            self,
+            "Select Muv-Luv Girls Garden X Game Folder",
+            start_dir,
+        )
+        if not chosen_dir:
+            return
+        result = install_bridge_plugin(Path(chosen_dir))
+        if result.ok:
+            self.append_log(f"[INFO] {result.message}")
+            QMessageBox.information(self, "Bridge Plugin Installed", result.message)
+        else:
+            self.append_log(f"[WARN] {result.message}")
+            QMessageBox.warning(self, "Bridge Plugin Install Failed", result.message)
 
     def save_current_config(self) -> None:
         try:
