@@ -643,16 +643,69 @@ class TuneUpSpender:
             return self.read_ore(frame)
         return self.read_ore(frame, live_state=state)
 
+    @staticmethod
+    def _match_live_option(
+        rule: TuneUpRule,
+        canonical_tab: str,
+        live_options: list[dict[str, Any]] | None,
+    ) -> dict[str, Any] | None:
+        """Flexibly match a user ``TuneUpRule`` against live ``TuneupPhaseData.Options``."""
+        if not live_options:
+            return None
+        want_kind = {
+            "Daily": "daily",
+            "Type Gear": "type_gear",
+            "Mining": "mining",
+            "Artifacts": "artifact",
+        }.get(canonical_tab)
+        want_item = _normalize_text(rule.item)
+        _SUB_ALIASES = {"energy": "en", "agility": "agile", "phys": "physical", "phys.": "physical"}
+
+        def _norm_sub(val: str) -> str:
+            s = _normalize_subtab(val)
+            return _SUB_ALIASES.get(s, s)
+
+        want_sub = _norm_sub(rule.sub_tab or "") if rule.sub_tab else ""
+        if not want_item:
+            return None
+
+        best: dict[str, Any] | None = None
+        for opt in live_options:
+            if not isinstance(opt, dict):
+                continue
+            if want_kind and opt.get("kind") and opt.get("kind") != want_kind:
+                continue
+            opt_name = _normalize_text(str(opt.get("name") or ""))
+            if not opt_name:
+                continue
+            if want_sub:
+                opt_sub = _norm_sub(str(opt.get("sub_tab") or ""))
+                if opt_sub and opt_sub != want_sub:
+                    continue
+            if opt_name == want_item:
+                return opt
+            if want_item in opt_name or opt_name in want_item:
+                best = opt
+        return best
+
     def _plan_spend_queue(
         self,
         ore: int,
         session_lvmax: set[tuple[str, str, str]],
         daily_exhausted: bool = False,
+        live_options: list[dict[str, Any]] | None = None,
     ) -> tuple[list[tuple[TuneUpRule, str, tuple[str, str, str]]], int | None]:
-        """Pre-validate the priority queue against tracker state & known costs before clicking tabs."""
+        """Pre-validate the priority queue against live MemoryDB options, tracker & known costs.
+
+        Preserves full user flexibility: respects ``target_mode`` (``skip``/``max``/``level``),
+        ``target_level``, custom ``priority_queue`` order, and falls back gracefully whenever a
+        rule is not matched in ``live_options``.
+        """
         planned: list[tuple[TuneUpRule, str, tuple[str, str, str]]] = []
         min_unaffordable: int | None = None
         for rule in self.cfg.priority_queue:
+            if rule.target_mode == "skip":
+                continue
             canonical_tab = _canonical_tab_name(rule.tab)
             if canonical_tab is None:
                 continue
@@ -665,7 +718,58 @@ class TuneUpSpender:
             )
             if rule_key in session_lvmax:
                 continue
-            if self.tracker is not None and self.cfg.use_tracker:
+
+            live_opt = self._match_live_option(rule, canonical_tab, live_options)
+            if live_opt is not None:
+                cur_lv = live_opt.get("current_level")
+                max_lv = live_opt.get("max_level")
+                cost_x1 = live_opt.get("cost_x1")
+                rem_lim = live_opt.get("remaining_limit")
+                is_maxed = (
+                    isinstance(cur_lv, int)
+                    and isinstance(max_lv, int)
+                    and max_lv > 0
+                    and cur_lv >= max_lv
+                )
+                if self.tracker is not None and self.cfg.use_tracker:
+                    self.tracker.record_item(
+                        canonical_tab,
+                        rule.sub_tab,
+                        rule.item,
+                        current_lv=cur_lv if isinstance(cur_lv, int) else None,
+                        max_lv=max_lv if isinstance(max_lv, int) else None,
+                        is_maxed=is_maxed,
+                        last_cost=cost_x1 if isinstance(cost_x1, int) and cost_x1 > 0 else None,
+                    )
+                if is_maxed:
+                    session_lvmax.add(rule_key)
+                    self.logger.debug(
+                        f"[Tune-up] [MemoryDB] Pre-skipping LvMAX {rule.item!r} ({cur_lv}/{max_lv})"
+                    )
+                    continue
+                if (
+                    rule.target_mode == "level"
+                    and rule.target_level > 0
+                    and isinstance(cur_lv, int)
+                    and cur_lv >= rule.target_level
+                ):
+                    self.logger.debug(
+                        f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (Lv{cur_lv} >= target Lv{rule.target_level})"
+                    )
+                    continue
+                if isinstance(rem_lim, int) and rem_lim <= 0:
+                    self.logger.debug(
+                        f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (remaining_limit=0)"
+                    )
+                    continue
+                if isinstance(cost_x1, int) and cost_x1 > ore:
+                    if min_unaffordable is None or cost_x1 < min_unaffordable:
+                        min_unaffordable = cost_x1
+                    self.logger.debug(
+                        f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (cost={cost_x1} > Ore={ore})"
+                    )
+                    continue
+            elif self.tracker is not None and self.cfg.use_tracker:
                 if self.tracker.is_item_done(
                     canonical_tab,
                     rule.sub_tab,
@@ -679,6 +783,7 @@ class TuneUpSpender:
                     if min_unaffordable is None or known_cost < min_unaffordable:
                         min_unaffordable = known_cost
                     continue
+
             planned.append((rule, canonical_tab, rule_key))
         return (planned, min_unaffordable)
 
@@ -778,7 +883,13 @@ class TuneUpSpender:
                     return_value=ore,
                 )
 
-        planned_queue, min_unaffordable = self._plan_spend_queue(ore, session_lvmax, daily_exhausted)
+        live_options = tu_phase.get("options") if isinstance(tu_phase, dict) else None
+        planned_queue, min_unaffordable = self._plan_spend_queue(
+            ore,
+            session_lvmax,
+            daily_exhausted,
+            live_options=live_options if isinstance(live_options, list) else None,
+        )
         if not planned_queue and not self.cfg.sweep_type_gear_fallback:
             note = f" (min known cost={min_unaffordable} > {ore})" if min_unaffordable is not None else ""
             return self._finish_with_done(

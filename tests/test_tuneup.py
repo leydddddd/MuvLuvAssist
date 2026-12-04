@@ -1462,3 +1462,46 @@ def test_prevalidated_tuneup_skips_unaffordable_queue_with_zero_tab_clicks(tmp_p
     assert remaining == 120
     # Only a single Done click — zero tab/subtab/card clicks!
     assert len(clicks) == 1
+
+
+def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
+    cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=False,
+        priority_queue=[
+            TuneUpRule(tab="Mining", sub_tab=None, item="Mining Rate (Funds)", target_mode="max"),
+            TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - HP", target_mode="level", target_level=50),
+            TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Sensor", target_mode="skip"),
+            TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator", target_mode="max"),
+            TuneUpRule(tab="Artifacts", sub_tab="EN", item="Artifact - ATK", target_mode="max"),
+            TuneUpRule(tab="Artifacts", sub_tab="Agile", item="Unmatched Custom Item", target_mode="max"),
+        ],
+    )
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    spender = TuneUpSpender(cfg=cfg, input_ctrl=None, ocr=None, logger=_DummyLogger())
+    live_options = [
+        {"kind": "mining", "name": "Mining Rate (Funds)", "sub_tab": "", "current_level": 90, "max_level": 90, "cost_x1": None},
+        {"kind": "artifact", "name": "Artifact - HP", "sub_tab": "Physical", "current_level": 55, "max_level": 100, "cost_x1": 100},
+        {"kind": "type_gear", "name": "EN Type Sensor", "sub_tab": "Energy", "current_level": 10, "max_level": 110, "cost_x1": 80},
+        {"kind": "type_gear", "name": "EN Type Actuator", "sub_tab": "Energy", "current_level": 80, "max_level": 110, "cost_x1": 500},
+        {"kind": "artifact", "name": "Artifact - ATK", "sub_tab": "EN", "current_level": 91, "max_level": 100, "cost_x1": 120},
+    ]
+
+    planned, min_unaff = spender._plan_spend_queue(
+        ore=300,
+        session_lvmax=set(),
+        daily_exhausted=False,
+        live_options=live_options,
+    )
+    planned_names = [r.item for r, _, _ in planned]
+    # Mining (LvMAX), Artifact - HP (Lv55 >= target Lv50), EN Type Sensor (skip), EN Type Actuator (cost 500 > 300) all skipped!
+    # Artifact - ATK (Lv91/100, cost 120 <= 300) and Unmatched Custom Item (graceful fallback) remain in user order.
+    assert planned_names == ["Artifact - ATK", "Unmatched Custom Item"]
+    assert min_unaff == 500

@@ -982,6 +982,7 @@ public class BridgeBehaviour : MonoBehaviour
                                 int affordableCount = 0;
                                 int optionsCount = tuPhase.Options != null ? tuPhase.Options.Length : 0;
                                 int curOre = ore ?? 0;
+                                var optionEntries = new List<object>();
                                 if (tuPhase.Options != null)
                                 {
                                     for (int i = 0; i < tuPhase.Options.Length; i++)
@@ -989,13 +990,25 @@ public class BridgeBehaviour : MonoBehaviour
                                         var rawOpt = tuPhase.Options[i];
                                         if (rawOpt == null) continue;
                                         int? optCost = null;
+                                        string kind = "unknown";
+                                        string optName = "";
+                                        string subTab = "";
+                                        int? curLv = null;
+                                        int? maxLv = null;
+                                        int? remLim = null;
 
                                         var itemOpt = rawOpt.TryCast<Assets.Api.Client.ItemPurchaseTuneupOption>();
                                         if (itemOpt != null)
                                         {
-                                            bool capped = itemOpt.DailyLimitGroupId.HasValue
-                                                && limitByGroup.TryGetValue(itemOpt.DailyLimitGroupId.Value, out int rem)
-                                                && rem <= 0;
+                                            kind = "daily";
+                                            if (db != null && db.ItemsMaster != null && db.ItemsMaster.Contains(itemOpt.ItemMasterId))
+                                                optName = db.ItemsMaster[itemOpt.ItemMasterId]?.Name ?? "";
+                                            if (itemOpt.DailyLimitGroupId.HasValue
+                                                && limitByGroup.TryGetValue(itemOpt.DailyLimitGroupId.Value, out int rem))
+                                            {
+                                                remLim = rem;
+                                            }
+                                            bool capped = remLim.HasValue && remLim.Value <= 0;
                                             if (!capped && itemOpt.Cost > 0)
                                                 optCost = itemOpt.Cost;
                                         }
@@ -1005,13 +1018,73 @@ public class BridgeBehaviour : MonoBehaviour
                                             var mbOpt = teOpt == null ? rawOpt.TryCast<Assets.Api.Client.MiningBonusTuneUpOption>() : null;
                                             var mzOpt = (teOpt == null && mbOpt == null) ? rawOpt.TryCast<Assets.Api.Client.MazeBonusTuneUpOption>() : null;
 
-                                            int curLv = teOpt != null ? teOpt.CurrentLevel : (mbOpt != null ? mbOpt.CurrentLevel : (mzOpt != null ? mzOpt.CurrentLevel : 0));
-                                            int maxLv = teOpt != null ? teOpt.MaxLevel : (mbOpt != null ? mbOpt.MaxLevel : (mzOpt != null ? mzOpt.MaxLevel : 0));
-                                            var costs = teOpt != null ? teOpt.Costs : (mbOpt != null ? mbOpt.Costs : (mzOpt != null ? mzOpt.Costs : null));
-
-                                            if ((maxLv <= 0 || curLv < maxLv) && costs != null && costs.Length > 0 && costs[0] > 0)
-                                                optCost = costs[0];
+                                            if (teOpt != null)
+                                            {
+                                                kind = "type_gear";
+                                                curLv = teOpt.CurrentLevel;
+                                                maxLv = teOpt.MaxLevel;
+                                                if (db != null && db.TypeEquipmentsMaster != null && db.TypeEquipmentsMaster.Contains(teOpt.TypeEquipmentMasterId))
+                                                {
+                                                    var tm = db.TypeEquipmentsMaster[teOpt.TypeEquipmentMasterId];
+                                                    if (tm != null)
+                                                    {
+                                                        optName = tm.Name ?? "";
+                                                        subTab = tm.CharacterType.ToString();
+                                                    }
+                                                }
+                                                if ((maxLv <= 0 || curLv < maxLv) && teOpt.Costs != null && teOpt.Costs.Length > 0 && teOpt.Costs[0] > 0)
+                                                    optCost = teOpt.Costs[0];
+                                            }
+                                            else if (mbOpt != null)
+                                            {
+                                                kind = "mining";
+                                                curLv = mbOpt.CurrentLevel;
+                                                maxLv = mbOpt.MaxLevel;
+                                                if (db != null && db.MiningBonusesMaster != null && db.MiningBonusesMaster.Contains(mbOpt.MiningBonusMasterId))
+                                                {
+                                                    var mm = db.MiningBonusesMaster[mbOpt.MiningBonusMasterId];
+                                                    if (mm != null)
+                                                    {
+                                                        var itemName = mm.ItemMaster != null ? mm.ItemMaster.Name : mm.Type.ToString();
+                                                        optName = $"Mining Rate ({itemName})";
+                                                    }
+                                                }
+                                                if ((maxLv <= 0 || curLv < maxLv) && mbOpt.Costs != null && mbOpt.Costs.Length > 0 && mbOpt.Costs[0] > 0)
+                                                    optCost = mbOpt.Costs[0];
+                                            }
+                                            else if (mzOpt != null)
+                                            {
+                                                kind = "artifact";
+                                                curLv = mzOpt.CurrentLevel;
+                                                maxLv = mzOpt.MaxLevel;
+                                                if (db != null && db.MazeBonusesMaster != null && db.MazeBonusesMaster.Contains(mzOpt.MazeBonusMasterId))
+                                                {
+                                                    var bm = db.MazeBonusesMaster[mzOpt.MazeBonusMasterId];
+                                                    if (bm != null)
+                                                        optName = bm.Name ?? "";
+                                                }
+                                                if (maxLv <= 0 || curLv < maxLv)
+                                                {
+                                                    if (mzOpt.Costs != null && mzOpt.Costs.Length > 0 && mzOpt.Costs[0] > 0)
+                                                        optCost = mzOpt.Costs[0];
+                                                    else if (mzOpt.FixedCost.HasValue && mzOpt.FixedCost.Value > 0)
+                                                        optCost = mzOpt.FixedCost.Value;
+                                                }
+                                            }
                                         }
+
+                                        optionEntries.Add(new
+                                        {
+                                            option_id = rawOpt.OptionId,
+                                            kind,
+                                            category = rawOpt.Category.ToString(),
+                                            name = optName,
+                                            sub_tab = subTab,
+                                            current_level = curLv,
+                                            max_level = maxLv,
+                                            cost_x1 = optCost,
+                                            remaining_limit = remLim
+                                        });
 
                                         if (optCost.HasValue)
                                         {
@@ -1028,7 +1101,8 @@ public class BridgeBehaviour : MonoBehaviour
                                     exchange_limits = limits,
                                     min_option_cost = minOptCost,
                                     affordable_count = affordableCount,
-                                    options_count = optionsCount
+                                    options_count = optionsCount,
+                                    options = optionEntries
                                 };
                             }
                         }
