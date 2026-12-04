@@ -223,3 +223,83 @@ def test_smart_risk_routing_avoids_risky_and_critical_battles():
     cfg_off = RouteConfig(priority=["RISKY_BATTLE", "BATTLE", "EVENT"], smart_risk_routing=False)
     chosen_off = choose_route_node(nodes, 62, cfg_off)
     assert chosen_off is not None and chosen_off.node_type == "RISKY_BATTLE"
+
+
+def test_select_relic_uses_memorydb_offered_relics_without_ocr():
+    clicks: list[tuple[int, int]] = []
+
+    class _FakeInput:
+        def click_client(self, _hwnd, pt, _client_size):
+            clicks.append(pt)
+            return True
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    cfg = AppConfig()
+    cfg.relic_priority = ["NonExistentManualRelic"]
+    runner = MazeRunner(cfg=cfg, window_ctrl=None, input_ctrl=_FakeInput(), ocr=None, logger=_DummyLogger())
+    runner._tick_live_state = {
+        "maze": {
+            "phase": "RelicSelection",
+            "offered_relics": [
+                {"option_id": 1, "name": "Rusty Bolt", "description": "Minor trinket.", "rarity": 1},
+                {"option_id": 2, "name": "Omega Blade", "description": "All allies +30% ATK and +20% Crit.", "rarity": 4},
+                {"option_id": 3, "name": "Old Coin", "description": "Shiny.", "rarity": 1},
+            ],
+        }
+    }
+
+    res = runner._handle_select_relic(np.zeros((1013, 1920, 3), dtype=np.uint8), 1, (1920, 1013))
+    assert "Omega Blade" in res
+    assert "MemoryDB advisor=" in res
+    assert clicks == [RELIC_CARD_BOXES[1].center]
+
+
+def test_tuneup_phase_telemetry_exits_with_zero_tab_clicks_when_unaffordable():
+    from muvluv_assist.config import TuneUpConfig, TuneUpRule
+    from muvluv_assist.maze.tuneup import TuneUpSpender
+
+    clicks: list[tuple[int, int]] = []
+
+    class _FakeInput:
+        def get_state(self):
+            return {
+                "maze": {
+                    "phase": "TuneUp",
+                    "ore": 80,
+                    "tuneup_phase": {
+                        "exchange_limits": [{"group_id": 1, "group_name": "Daily", "remaining_limit": 0}],
+                        "min_option_cost": 150,
+                        "affordable_count": 0,
+                        "options_count": 12,
+                    },
+                }
+            }
+
+        def click_client(self, _hwnd, pt, _client_size):
+            clicks.append(pt)
+            return True
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=False,
+        sweep_type_gear_fallback=True,
+        priority_queue=[TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator")],
+    )
+    spender = TuneUpSpender(cfg=cfg, input_ctrl=_FakeInput(), ocr=None, logger=_DummyLogger())
+    rem = spender.run_spend_session(1, (1920, 1013), lambda: np.zeros((1013, 1920, 3), dtype=np.uint8))
+    assert rem == 80
+    # Only 1 Done click — zero tab clicks, zero sweep clicks!
+    assert len(clicks) == 1

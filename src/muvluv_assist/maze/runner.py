@@ -637,9 +637,60 @@ class MazeRunner:
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
+        from muvluv_assist.maze.advisor import score_relic_text
         from muvluv_assist.vision.roi import RELIC_CARD_BOXES
 
-        live_relic_ids = (self._tick_live_state or {}).get("maze", {}).get("relic_ids")
+        live_maze = (self._tick_live_state or {}).get("maze") or {}
+        offered = live_maze.get("offered_relics")
+        if isinstance(offered, list) and len(offered) == 3:
+            # 1) Manual relic priority match (zero OCR)
+            for prio in self.cfg.relic_priority:
+                pl = prio.strip().lower()
+                if not pl:
+                    continue
+                for idx, opt in enumerate(offered):
+                    if not isinstance(opt, dict):
+                        continue
+                    rname = str(opt.get("name") or "").strip()
+                    rdesc = str(opt.get("description") or "").strip()
+                    if pl in rname.lower() or pl in rdesc.lower():
+                        xy = RELIC_CARD_BOXES[idx].center
+                        if not self._click(hwnd, xy, client_size):
+                            return "WAIT"
+                        desc = f"Relic card {idx + 1}: {rname or prio} (MemoryDB)"
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Relic -> {desc}"
+                        )
+                        return desc
+            # 2) Smart Advisor fallback on live RelicSelectionPhaseData (zero OCR)
+            best_idx = 0
+            best_score = -1.0
+            best_name = ""
+            best_tags: list[str] = []
+            for idx, opt in enumerate(offered):
+                if not isinstance(opt, dict):
+                    continue
+                rname = str(opt.get("name") or "").strip()
+                rdesc = str(opt.get("description") or "").strip()
+                rrar = int(opt.get("rarity") or 2)
+                sc, tags = score_relic_text(rname, rdesc, rarity=rrar)
+                if sc > best_score:
+                    best_score = sc
+                    best_idx = idx
+                    best_name = rname or f"card_{idx + 1}"
+                    best_tags = tags
+            if best_score > 0.0:
+                xy = RELIC_CARD_BOXES[best_idx].center
+                if not self._click(hwnd, xy, client_size):
+                    return "WAIT"
+                tag_str = ",".join(best_tags[:3])
+                desc = f"Relic card {best_idx + 1}: {best_name} (MemoryDB advisor={best_score:.0f} [{tag_str}])"
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Relic -> {desc}"
+                )
+                return desc
+
+        live_relic_ids = live_maze.get("relic_ids")
         if isinstance(live_relic_ids, list) and len(live_relic_ids) == 3:
             names = [self._resolve_relic_name(int(rid)) for rid in live_relic_ids]
             if all(names):

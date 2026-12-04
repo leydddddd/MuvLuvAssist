@@ -851,12 +851,15 @@ public class BridgeBehaviour : MonoBehaviour
 
         int? area = null;
         string progress = null;
+        string mazePhase = null;
         int? ore = null;
         int? minHpPct = null;
         int? avgHpPct = null;
         int aliveCount = 0;
         var squadHpPcts = new List<int>();
         var relicIds = new List<long>();
+        var offeredRelics = new List<object>();
+        object tuneupPhase = null;
         var tuneupLevels = new Dictionary<long, int>();
         var attemptsLeft = new Dictionary<string, int>();
         var simTowers = new Dictionary<string, object>();
@@ -875,6 +878,7 @@ public class BridgeBehaviour : MonoBehaviour
                 if (st != null)
                 {
                     ore = st.OreAmount;
+                    mazePhase = st.Phase.ToString();
                     if (st.Progress != null)
                         progress = $"{st.Progress.CurrentStep}/{st.Progress.TotalSteps}";
                     if (st.Relics != null)
@@ -927,6 +931,108 @@ public class BridgeBehaviour : MonoBehaviour
                             if (ml != null)
                                 area = ml.LevelNumber;
                         }
+                    }
+                    if (st.PhaseData != null)
+                    {
+                        try
+                        {
+                            var relicPhase = st.PhaseData.TryCast<Assets.Api.Client.RelicSelectionPhaseData>();
+                            if (relicPhase != null && relicPhase.Options != null)
+                            {
+                                for (int i = 0; i < relicPhase.Options.Length; i++)
+                                {
+                                    var opt = relicPhase.Options[i];
+                                    if (opt == null) continue;
+                                    offeredRelics.Add(new
+                                    {
+                                        option_id = opt.OptionId,
+                                        name = opt.Name ?? "",
+                                        description = opt.Description ?? "",
+                                        rarity = (int)opt.Rarity
+                                    });
+                                }
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.relicPhase: " + ex.Message); }
+
+                        try
+                        {
+                            var tuPhase = st.PhaseData.TryCast<Assets.Api.Client.TuneupPhaseData>();
+                            if (tuPhase != null)
+                            {
+                                var limits = new List<object>();
+                                var limitByGroup = new Dictionary<long, int>();
+                                if (tuPhase.ExchangeLimits != null)
+                                {
+                                    for (int i = 0; i < tuPhase.ExchangeLimits.Length; i++)
+                                    {
+                                        var lim = tuPhase.ExchangeLimits[i];
+                                        if (lim == null) continue;
+                                        limitByGroup[lim.DailyLimitGroupId] = lim.RemainingLimit;
+                                        limits.Add(new
+                                        {
+                                            group_id = lim.DailyLimitGroupId,
+                                            group_name = lim.GroupName ?? "",
+                                            remaining_limit = lim.RemainingLimit
+                                        });
+                                    }
+                                }
+
+                                int? minOptCost = null;
+                                int affordableCount = 0;
+                                int optionsCount = tuPhase.Options != null ? tuPhase.Options.Length : 0;
+                                int curOre = ore ?? 0;
+                                if (tuPhase.Options != null)
+                                {
+                                    for (int i = 0; i < tuPhase.Options.Length; i++)
+                                    {
+                                        var rawOpt = tuPhase.Options[i];
+                                        if (rawOpt == null) continue;
+                                        int? optCost = null;
+
+                                        var itemOpt = rawOpt.TryCast<Assets.Api.Client.ItemPurchaseTuneupOption>();
+                                        if (itemOpt != null)
+                                        {
+                                            bool capped = itemOpt.DailyLimitGroupId.HasValue
+                                                && limitByGroup.TryGetValue(itemOpt.DailyLimitGroupId.Value, out int rem)
+                                                && rem <= 0;
+                                            if (!capped && itemOpt.Cost > 0)
+                                                optCost = itemOpt.Cost;
+                                        }
+                                        else
+                                        {
+                                            var teOpt = rawOpt.TryCast<Assets.Api.Client.TypeEquipmentTuneUpOption>();
+                                            var mbOpt = teOpt == null ? rawOpt.TryCast<Assets.Api.Client.MiningBonusTuneUpOption>() : null;
+                                            var mzOpt = (teOpt == null && mbOpt == null) ? rawOpt.TryCast<Assets.Api.Client.MazeBonusTuneUpOption>() : null;
+
+                                            int curLv = teOpt != null ? teOpt.CurrentLevel : (mbOpt != null ? mbOpt.CurrentLevel : (mzOpt != null ? mzOpt.CurrentLevel : 0));
+                                            int maxLv = teOpt != null ? teOpt.MaxLevel : (mbOpt != null ? mbOpt.MaxLevel : (mzOpt != null ? mzOpt.MaxLevel : 0));
+                                            var costs = teOpt != null ? teOpt.Costs : (mbOpt != null ? mbOpt.Costs : (mzOpt != null ? mzOpt.Costs : null));
+
+                                            if ((maxLv <= 0 || curLv < maxLv) && costs != null && costs.Length > 0 && costs[0] > 0)
+                                                optCost = costs[0];
+                                        }
+
+                                        if (optCost.HasValue)
+                                        {
+                                            if (!minOptCost.HasValue || optCost.Value < minOptCost.Value)
+                                                minOptCost = optCost.Value;
+                                            if (curOre >= optCost.Value)
+                                                affordableCount++;
+                                        }
+                                    }
+                                }
+
+                                tuneupPhase = new
+                                {
+                                    exchange_limits = limits,
+                                    min_option_cost = minOptCost,
+                                    affordable_count = affordableCount,
+                                    options_count = optionsCount
+                                };
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.tuneupPhase: " + ex.Message); }
                     }
                 }
             }
@@ -1312,9 +1418,12 @@ public class BridgeBehaviour : MonoBehaviour
             {
                 area,
                 progress,
+                phase = mazePhase,
                 ore,
                 relic_ids = relicIds,
+                offered_relics = offeredRelics,
                 tuneup_levels = tuneupLevels,
+                tuneup_phase = tuneupPhase,
                 min_hp_pct = minHpPct,
                 avg_hp_pct = avgHpPct,
                 alive_count = aliveCount,

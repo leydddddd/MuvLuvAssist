@@ -747,6 +747,37 @@ class TuneUpSpender:
         session_lvmax: set[tuple[str, str, str]] = set()
         unavailable_mult_tabs: set[tuple[str, str]] = set()
 
+        # Zero-OCR TuneupPhaseData check (Daily limits + minimum live option cost)
+        tu_phase = ((live_state or {}).get("maze") or {}).get("tuneup_phase")
+        if isinstance(tu_phase, dict):
+            ex_limits = tu_phase.get("exchange_limits")
+            if isinstance(ex_limits, list) and ex_limits:
+                if all(
+                    isinstance(lim, dict) and int(lim.get("remaining_limit", 1) or 0) <= 0
+                    for lim in ex_limits
+                ):
+                    daily_exhausted = True
+                    self.logger.status(
+                        f"[Tune-up | Ore: {ore}] [MemoryDB] Daily limits exhausted -> skipping Daily tab"
+                    )
+            min_opt_cost = tu_phase.get("min_option_cost")
+            affordable_cnt = tu_phase.get("affordable_count")
+            if (isinstance(min_opt_cost, int) and min_opt_cost > ore) or (
+                isinstance(affordable_cnt, int)
+                and int(tu_phase.get("options_count") or 0) > 0
+                and affordable_cnt <= 0
+            ):
+                return self._finish_with_done(
+                    ore,
+                    hwnd,
+                    client_size,
+                    reason=(
+                        f"[Tune-up | Ore: {ore}] [MemoryDB] No affordable Tune-up options "
+                        f"(min cost={min_opt_cost}) ->"
+                    ),
+                    return_value=ore,
+                )
+
         planned_queue, min_unaffordable = self._plan_spend_queue(ore, session_lvmax, daily_exhausted)
         if not planned_queue and not self.cfg.sweep_type_gear_fallback:
             note = f" (min known cost={min_unaffordable} > {ore})" if min_unaffordable is not None else ""
