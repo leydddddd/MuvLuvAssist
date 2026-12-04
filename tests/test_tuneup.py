@@ -1418,3 +1418,47 @@ def test_multiplier_normalization_and_early_bailout_when_max_unavailable(
         assert clicked[-1] == TUNEUP_DONE_PT
     finally:
         logger3.close()
+
+
+def test_prevalidated_tuneup_skips_unaffordable_queue_with_zero_tab_clicks(tmp_path: Path):
+    from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
+
+    tracker_path = tmp_path / "tuneup_state.json"
+    tracker = TuneUpTracker.load(tracker_path)
+    tracker.record_item("Type Gear", "EN", "EN Type Actuator", current_lv=10, max_lv=50, last_cost=500)
+    tracker.record_item("Artifacts", None, "Artifact - ATK", current_lv=5, max_lv=50, last_cost=400)
+
+    cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=True,
+        tracker_path=str(tracker_path),
+        sweep_type_gear_fallback=False,
+        priority_queue=[
+            TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator"),
+            TuneUpRule(tab="Artifacts", sub_tab=None, item="Artifact - ATK"),
+        ],
+    )
+    clicks: list[tuple[int, int]] = []
+
+    class _FakeInput:
+        def click_client(self, _hwnd, pt, _client_size):
+            clicks.append(pt)
+            return True
+
+    class _FakeLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    spender = TuneUpSpender(
+        cfg=cfg, input_ctrl=_FakeInput(), ocr=None, logger=_FakeLogger(), tracker=tracker
+    )
+    spender.read_ore = lambda _frame: 120  # Below both known costs (500 and 400)
+
+    blank = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    remaining = spender.run_spend_session(1, (1920, 1013), lambda: blank)
+    assert remaining == 120
+    # Only a single Done click — zero tab/subtab/card clicks!
+    assert len(clicks) == 1

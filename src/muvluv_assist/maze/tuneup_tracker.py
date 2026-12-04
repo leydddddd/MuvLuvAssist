@@ -25,11 +25,12 @@ def _item_key(tab: str, sub_tab: str | None, item: str) -> str:
 
 @dataclass
 class ItemProgress:
-    """Saved level and max status for a single Tune-up item."""
+    """Saved level, max status, and last known x1 Ore cost for a single Tune-up item."""
 
     current_lv: int | None = None
     max_lv: int | None = None
     is_maxed: bool = False
+    last_cost: int | None = None
 
 
 @dataclass
@@ -62,6 +63,7 @@ class TuneUpTracker:
                                     current_lv=v.get("current_lv"),
                                     max_lv=v.get("max_lv"),
                                     is_maxed=bool(v.get("is_maxed", False)),
+                                    last_cost=v.get("last_cost"),
                                 )
             except (OSError, ValueError, TypeError):
                 pass
@@ -117,6 +119,7 @@ class TuneUpTracker:
         current_lv: int | None = None,
         max_lv: int | None = None,
         is_maxed: bool = False,
+        last_cost: int | None = None,
     ) -> None:
         key = _item_key(tab, sub_tab, item)
         prev = self.items.get(key) or ItemProgress()
@@ -124,8 +127,16 @@ class TuneUpTracker:
             current_lv=current_lv if current_lv is not None else prev.current_lv,
             max_lv=max_lv if max_lv is not None else prev.max_lv,
             is_maxed=is_maxed,
+            last_cost=last_cost if last_cost is not None else prev.last_cost,
         )
         self.save()
+
+    def get_known_cost(self, tab: str, sub_tab: str | None, item: str) -> int | None:
+        """Return the last recorded single-upgrade Ore cost for an item, if known."""
+        prog = self.items.get(_item_key(tab, sub_tab, item))
+        if prog is None or prog.last_cost is None or prog.last_cost <= 0:
+            return None
+        return int(prog.last_cost)
 
     def is_item_done(
         self,

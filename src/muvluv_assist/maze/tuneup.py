@@ -624,13 +624,62 @@ class TuneUpSpender:
             return return_value
         return ore if ore is not None else 0
 
+    def _read_live_ore(self, frame: np.ndarray, live_state: dict[str, Any] | None = None) -> int | None:
+        """Read Ore preferring live MemoryDB telemetry while preserving 1-arg test mocks."""
+        state = live_state if live_state is not None else self._get_live_state()
+        if (
+            state is None
+            or getattr(self.read_ore, "__func__", None) is not TuneUpSpender.read_ore
+        ):
+            return self.read_ore(frame)
+        return self.read_ore(frame, live_state=state)
+
+    def _plan_spend_queue(
+        self,
+        ore: int,
+        session_lvmax: set[tuple[str, str, str]],
+        daily_exhausted: bool = False,
+    ) -> tuple[list[tuple[TuneUpRule, str, tuple[str, str, str]]], int | None]:
+        """Pre-validate the priority queue against tracker state & known costs before clicking tabs."""
+        planned: list[tuple[TuneUpRule, str, tuple[str, str, str]]] = []
+        min_unaffordable: int | None = None
+        for rule in self.cfg.priority_queue:
+            canonical_tab = _canonical_tab_name(rule.tab)
+            if canonical_tab is None:
+                continue
+            if canonical_tab == "Daily" and daily_exhausted:
+                continue
+            rule_key = (
+                canonical_tab.lower(),
+                (rule.sub_tab or "").strip().lower(),
+                _normalize_text(rule.item),
+            )
+            if rule_key in session_lvmax:
+                continue
+            if self.tracker is not None and self.cfg.use_tracker:
+                if self.tracker.is_item_done(
+                    canonical_tab,
+                    rule.sub_tab,
+                    rule.item,
+                    target_mode=rule.target_mode,
+                    target_level=rule.target_level,
+                ):
+                    continue
+                known_cost = self.tracker.get_known_cost(canonical_tab, rule.sub_tab, rule.item)
+                if known_cost is not None and known_cost > ore:
+                    if min_unaffordable is None or known_cost < min_unaffordable:
+                        min_unaffordable = known_cost
+                    continue
+            planned.append((rule, canonical_tab, rule_key))
+        return (planned, min_unaffordable)
+
     def run_spend_session(
         self,
         hwnd: int,
         client_size: tuple[int, int],
         capture_fn: Callable[[], np.ndarray | None],
     ) -> int:
-        """Execute priority Tune-up spending until Ore hits 0 or queue completes, then click Done."""
+        """Execute pre-validated priority Tune-up spending until Ore is exhausted, then click Done."""
         frame = self._capture(capture_fn)
         if frame is None:
             return -1
@@ -646,13 +695,7 @@ class TuneUpSpender:
                         if str(k) in self.tracker.items and isinstance(lv, int):
                             self.tracker.items[str(k)]["level"] = lv
 
-        if (
-            live_state is None
-            or getattr(self.read_ore, "__func__", None) is not TuneUpSpender.read_ore
-        ):
-            ore = self.read_ore(frame)
-        else:
-            ore = self.read_ore(frame, live_state=live_state)
+        ore = self._read_live_ore(frame, live_state=live_state)
         if not self.cfg.enabled:
             return self._finish_with_done(
                 ore,
@@ -695,35 +738,23 @@ class TuneUpSpender:
         session_lvmax: set[tuple[str, str, str]] = set()
         unavailable_mult_tabs: set[tuple[str, str]] = set()
 
-        for rule in self.cfg.priority_queue:
+        planned_queue, min_unaffordable = self._plan_spend_queue(ore, session_lvmax, daily_exhausted)
+        if not planned_queue and not self.cfg.sweep_type_gear_fallback:
+            note = f" (min known cost={min_unaffordable} > {ore})" if min_unaffordable is not None else ""
+            return self._finish_with_done(
+                ore,
+                hwnd,
+                client_size,
+                reason=f"[Tune-up | Ore: {ore}] Pre-validation found 0 affordable rules{note} ->",
+                return_value=ore,
+            )
+
+        for idx, (rule, canonical_tab, rule_key) in enumerate(planned_queue):
             if ore <= 0:
                 break
 
-            canonical_tab = _canonical_tab_name(rule.tab)
-            if canonical_tab is None:
-                self.logger.debug(f"[Tune-up] Skipping unknown tab {rule.tab!r}")
-                continue
-
-            rule_key = (
-                canonical_tab.lower(),
-                (rule.sub_tab or "").strip().lower(),
-                _normalize_text(rule.item),
-            )
             if rule_key in session_lvmax:
                 self.logger.debug(f"[Tune-up] Skipping cached LvMAX item {rule.item!r}")
-                continue
-            if (
-                self.tracker is not None
-                and self.cfg.use_tracker
-                and self.tracker.is_item_done(
-                    canonical_tab,
-                    rule.sub_tab,
-                    rule.item,
-                    target_mode=rule.target_mode,
-                    target_level=rule.target_level,
-                )
-            ):
-                self.logger.debug(f"[Tune-up] Skipping tracker-done item {rule.item!r}")
                 continue
 
             if canonical_tab == "Daily" and daily_exhausted:
@@ -731,6 +762,14 @@ class TuneUpSpender:
                     f"[Tune-up] Skipping Daily rule {rule.item!r} (Today's Limit exhausted)"
                 )
                 continue
+
+            if self.tracker is not None and self.cfg.use_tracker:
+                known_cost = self.tracker.get_known_cost(canonical_tab, rule.sub_tab, rule.item)
+                if known_cost is not None and known_cost > ore:
+                    self.logger.debug(
+                        f"[Tune-up | Ore: {ore}] Pre-skipping {rule.item!r} (known cost={known_cost} > {ore})"
+                    )
+                    continue
 
             prev_tab = assumed_tab
             frame, assumed_tab, tab_changed = self._navigate_tab(
@@ -747,8 +786,6 @@ class TuneUpSpender:
                 limit = self.read_daily_limit(frame)
                 if limit is not None and limit[0] <= 0:
                     daily_exhausted = True
-                    if self.tracker is not None and self.cfg.use_tracker:
-                        self.tracker.mark_daily_exhausted(rule.sub_tab)
                     if self.tracker is not None and self.cfg.use_tracker:
                         self.tracker.mark_daily_exhausted(rule.sub_tab)
                     self.logger.status(
@@ -952,7 +989,7 @@ class TuneUpSpender:
 
         while clicks_on_item < self.cfg.max_clicks_per_item and ore > 0:
             cards = self.inspect_cards(frame)
-            latest_ore = self.read_ore(frame)
+            latest_ore = self._read_live_ore(frame)
             if latest_ore is not None:
                 ore = latest_ore
             if ore <= 0:
@@ -970,6 +1007,11 @@ class TuneUpSpender:
             last_level = card.level_text
 
             cur_lv, max_lv = parse_level_ratio(card.level_text)
+            recorded_cost = (
+                card.cost
+                if (card.cost is not None and card.cost > 0 and _normalize_multiplier(target_mult).lower() == "x1")
+                else None
+            )
             if self.tracker is not None and self.cfg.use_tracker:
                 self.tracker.record_item(
                     canonical_tab,
@@ -978,6 +1020,7 @@ class TuneUpSpender:
                     current_lv=cur_lv,
                     max_lv=max_lv,
                     is_maxed=(card.button_state == "lvmax"),
+                    last_cost=recorded_cost,
                 )
 
             if (
