@@ -682,7 +682,18 @@ class MazeRunner:
             min_hp = read_lowest_squad_hp(bgr, self.ocr)
             hp_src = "OCR"
         self._last_min_hp_pct = min_hp
-        chosen = choose_route_node(nodes, min_hp, self.cfg.route)
+        squad_hps = live_maze.get("squad_hp_pcts")
+        squad_size = len(squad_hps) if isinstance(squad_hps, list) and squad_hps else None
+        live_relics = live_maze.get("relic_ids")
+        chosen = choose_route_node(
+            nodes,
+            min_hp,
+            self.cfg.route,
+            avg_hp_pct=live_maze.get("avg_hp_pct") if isinstance(live_maze.get("avg_hp_pct"), int) else None,
+            alive_count=live_maze.get("alive_count") if isinstance(live_maze.get("alive_count"), int) else None,
+            squad_size=squad_size,
+            relic_count=len(live_relics) if isinstance(live_relics, list) else 0,
+        )
         select_pt = (
             self._tick_ui_match.buttons.get("select_route")
             if self._tick_ui_match is not None

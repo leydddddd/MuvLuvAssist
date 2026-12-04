@@ -98,6 +98,8 @@ class RouteConfig:
         ]
     )
     rest_hp_threshold: int = 60
+    smart_risk_routing: bool = False
+    risky_battle_min_hp: int = 70
 
 
 @dataclass

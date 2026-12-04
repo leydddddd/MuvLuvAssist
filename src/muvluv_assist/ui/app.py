@@ -2120,6 +2120,11 @@ class MainWindow(QMainWindow):
         route_layout.addWidget(QLabel("Priority", route_box))
         self.route_editor = PriorityListEditor([], route_box)
         route_layout.addWidget(self.route_editor)
+        self.route_smart_risk_check = QCheckBox("Smart Risk Routing (avoid lethal fights)", route_box)
+        self.route_smart_risk_check.setToolTip(
+            "Uses live squad HP, KO count, and relics to avoid Risky/lethal battles when injured."
+        )
+        route_layout.addWidget(self.route_smart_risk_check)
         row2 = QHBoxLayout()
         row2.setSpacing(10)
         row2.addWidget(relic_box, 1)
@@ -2484,6 +2489,7 @@ class MainWindow(QMainWindow):
             if key not in seen_keys:
                 route_items.append((label, False))
         self.route_editor.set_items(route_items)
+        self.route_smart_risk_check.setChecked(bool(cfg.route.smart_risk_routing))
 
         self.tuneup_tracker_check.setChecked(bool(cfg.tune_up.use_tracker))
         self._tuneup_item_modes.clear()
@@ -2604,7 +2610,11 @@ class MainWindow(QMainWindow):
                 on_defeat=on_defeat,
             ),
             relic_priority=selected_relics,
-            route=replace(cfg.route, priority=selected_routes),
+            route=replace(
+                cfg.route,
+                priority=selected_routes,
+                smart_risk_routing=self.route_smart_risk_check.isChecked(),
+            ),
             tune_up=replace(
                 cfg.tune_up,
                 use_tracker=self.tuneup_tracker_check.isChecked(),

@@ -181,3 +181,45 @@ def test_maze_runner_uses_memorydb_min_hp_without_ocr(monkeypatch):
     assert res == "Route select REST"
     assert runner._last_min_hp_pct == 35
     assert clicks == [(500, 440)]
+
+
+def test_smart_risk_routing_avoids_risky_and_critical_battles():
+    from muvluv_assist.config import RouteConfig
+    from muvluv_assist.maze.advisor import assess_maze_combat_risk
+    from muvluv_assist.maze.policies import RouteNode, choose_route_node
+    from muvluv_assist.vision.roi import Box
+
+    low_risk, low_lbl = assess_maze_combat_risk(95, avg_hp_pct=98, alive_count=6, squad_size=6, relic_count=4)
+    assert low_lbl == "LOW" and low_risk < 30.0
+
+    crit_risk, crit_lbl = assess_maze_combat_risk(25, avg_hp_pct=40, alive_count=4, squad_size=6, relic_count=0)
+    assert crit_lbl == "CRITICAL" and crit_risk >= 75.0
+
+    nodes = [
+        RouteNode("RISKY_BATTLE", (500, 220), Box(400, 120, 600, 320), False),
+        RouteNode("BATTLE", (500, 440), Box(400, 340, 600, 540), False),
+        RouteNode("EVENT", (500, 660), Box(400, 560, 600, 760), False),
+    ]
+    cfg = RouteConfig(
+        priority=["RISKY_BATTLE", "BATTLE", "EVENT"],
+        rest_hp_threshold=50,
+        smart_risk_routing=True,
+        risky_battle_min_hp=70,
+    )
+
+    # Healthy squad takes RISKY_BATTLE as configured
+    chosen_ok = choose_route_node(nodes, 95, cfg, avg_hp_pct=98, alive_count=6, squad_size=6, relic_count=3)
+    assert chosen_ok is not None and chosen_ok.node_type == "RISKY_BATTLE"
+
+    # Injured squad (62% HP < 70%) demotes RISKY_BATTLE -> picks BATTLE
+    chosen_mid = choose_route_node(nodes, 62, cfg, avg_hp_pct=68, alive_count=6, squad_size=6, relic_count=0)
+    assert chosen_mid is not None and chosen_mid.node_type == "BATTLE"
+
+    # Critically damaged squad with KOs demotes all combat -> picks EVENT
+    chosen_crit = choose_route_node(nodes, 30, cfg, avg_hp_pct=42, alive_count=4, squad_size=6, relic_count=0)
+    assert chosen_crit is not None and chosen_crit.node_type == "EVENT"
+
+    # Toggle OFF preserves original priority
+    cfg_off = RouteConfig(priority=["RISKY_BATTLE", "BATTLE", "EVENT"], smart_risk_routing=False)
+    chosen_off = choose_route_node(nodes, 62, cfg_off)
+    assert chosen_off is not None and chosen_off.node_type == "RISKY_BATTLE"

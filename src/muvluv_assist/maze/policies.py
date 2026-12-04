@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from muvluv_assist.config import EventConfig, RouteConfig, ShopConfig, SupportConfig
-from muvluv_assist.maze.advisor import score_relic_text
+from muvluv_assist.maze.advisor import assess_maze_combat_risk, score_relic_text
 from muvluv_assist.maze.states import ScreenState
 from muvluv_assist.vision.matcher import classify_button_color, has_pink_cta_bottom_right
 from muvluv_assist.vision.ocr import OcrEngine, OcrLine, parse_int
@@ -219,12 +219,32 @@ def choose_route_node(
     nodes: list[RouteNode],
     min_hp_pct: int,
     cfg: RouteConfig,
+    *,
+    avg_hp_pct: int | None = None,
+    alive_count: int | None = None,
+    squad_size: int | None = None,
+    relic_count: int = 0,
 ) -> RouteNode | None:
-    """Select the highest-priority route node, bumping `REST` first if `min_hp_pct < threshold`."""
+    """Select the highest-priority route node, with optional Smart Risk Routing & REST override."""
     if not nodes:
         return None
 
     ordered = [item.strip().upper() for item in cfg.priority if item.strip()]
+    if cfg.smart_risk_routing:
+        risk_score, _risk_label = assess_maze_combat_risk(
+            min_hp_pct,
+            avg_hp_pct=avg_hp_pct,
+            alive_count=alive_count,
+            squad_size=squad_size,
+            relic_count=relic_count,
+        )
+        if risk_score >= 55.0 or min_hp_pct < cfg.risky_battle_min_hp:
+            ordered = [item for item in ordered if item != "RISKY_BATTLE"] + ["RISKY_BATTLE"]
+        if risk_score >= 75.0:
+            safe_first = ["REST", "SHOP", "EVENT", "SUPPORT"]
+            rest_items = [item for item in ordered if item not in safe_first]
+            ordered = safe_first + rest_items
+
     if min_hp_pct < cfg.rest_hp_threshold:
         ordered = ["REST"] + [item for item in ordered if item != "REST"]
 

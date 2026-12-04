@@ -200,3 +200,34 @@ def recommend_tuneup_priority(
         rank += 1
 
     return recs
+
+
+def assess_maze_combat_risk(
+    min_hp_pct: int,
+    *,
+    avg_hp_pct: int | None = None,
+    alive_count: int | None = None,
+    squad_size: int | None = None,
+    relic_count: int = 0,
+) -> tuple[float, str]:
+    """Estimate Maze combat risk (`0.0–100.0`, label) from live squad HP, KO count, and relics."""
+    eff_avg = float(avg_hp_pct) if avg_hp_pct is not None else float(min_hp_pct)
+    hp_deficit = (100.0 - float(min_hp_pct)) * 0.55 + (100.0 - eff_avg) * 0.45
+
+    ko_penalty = 0.0
+    if alive_count is not None and squad_size is not None and squad_size > 0:
+        ko_count = max(0, int(squad_size) - int(alive_count))
+        ko_penalty = ko_count * 25.0
+
+    relic_mitigation = min(15.0, max(0, int(relic_count)) * 2.5)
+    risk = max(0.0, min(100.0, hp_deficit + ko_penalty - relic_mitigation))
+
+    if risk >= 75.0:
+        label = "CRITICAL"
+    elif risk >= 55.0:
+        label = "HIGH"
+    elif risk >= 30.0:
+        label = "MODERATE"
+    else:
+        label = "LOW"
+    return (round(risk, 1), label)
