@@ -1,0 +1,1335 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Assets.Api;
+using Assets.Api.Client;
+using Assets.Api.MemoryDB;
+using Assets.GameUi.Service;
+using BepInEx;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using HarmonyLib;
+using Il2CppInterop.Runtime.Injection;
+using NoaDebugger;
+using System.Text.RegularExpressions;
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+namespace MuvLuvBridge;
+
+[BepInPlugin("com.muvluvassist.bridge", "MuvLuvBridge", "1.0.0")]
+public class Plugin : BasePlugin
+{
+    internal static ManualLogSource LogSource;
+    internal static readonly ConcurrentQueue<PendingRequest> Queue = new();
+    internal const float MinTimeScale = 1.0f;
+    internal const float MaxTimeScale = 10.0f;
+    internal static volatile bool BypassSkipLock = false;
+    internal static volatile float MenuTimeScale = 1.0f;
+    internal static volatile bool NoaDebuggerVisible = false;
+    internal static volatile MemoryDB LiveMemoryDb = null;
+    internal static volatile MazeStateService LiveMazeStateService = null;
+    internal static volatile object LiveBattleController = null;
+    internal static volatile object LiveHudOverseer = null;
+    internal static MethodInfo HandleSkipMethod = null;
+    internal static MethodInfo SetSkipAvailMethod = null;
+    internal static MethodInfo ProcessSkipClickMethod = null;
+    private static bool _loggedMemoryDbCapture = false;
+    private Harmony _harmony;
+    private HttpListener _listener;
+    private CancellationTokenSource _cts;
+
+    public override void Load()
+    {
+        LogSource = Log;
+        Application.runInBackground = true;
+        ClassInjector.RegisterTypeInIl2Cpp<BridgeBehaviour>();
+        var go = new GameObject("MuvLuvBridgeHost");
+        UnityEngine.Object.DontDestroyOnLoad(go);
+        go.hideFlags = HideFlags.HideAndDontSave;
+        go.AddComponent<BridgeBehaviour>();
+
+        _harmony = new Harmony("com.muvluv.bridge");
+        PatchMemoryDb(_harmony);
+        PatchMazeState(_harmony);
+        PatchBattle(_harmony);
+
+        _cts = new CancellationTokenSource();
+        _listener = new HttpListener();
+        _listener.Prefixes.Add("http://127.0.0.1:8766/");
+        _listener.Start();
+        new Thread(ListenThread) { IsBackground = true }.Start();
+        Log.LogInfo("MuvLuvBridge listening on http://127.0.0.1:8766/");
+    }
+
+    private static void PatchMemoryDb(Harmony harmony)
+    {
+        var postfix = new HarmonyMethod(typeof(MemoryDbPatches), nameof(MemoryDbPatches.CapturePostfix));
+        var pp = typeof(MemoryDB).GetMethod("ProcessPresent", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (pp != null)
+        {
+            harmony.Patch(pp, postfix: postfix);
+            LogSource?.LogInfo("Harmony patched MemoryDB.ProcessPresent");
+        }
+        else
+        {
+            LogSource?.LogWarning("MemoryDB.ProcessPresent not found for Harmony patch");
+        }
+    }
+
+    internal static void CaptureMemoryDb(MemoryDB instance)
+    {
+        if (instance == null)
+            return;
+        bool incomingHasChars = instance.Characters != null && instance.Characters.Count > 0;
+        bool existingHasChars = LiveMemoryDb != null && LiveMemoryDb.Characters != null && LiveMemoryDb.Characters.Count > 0;
+        if (LiveMemoryDb == null || incomingHasChars || !existingHasChars)
+            LiveMemoryDb = instance;
+        if (!_loggedMemoryDbCapture && incomingHasChars)
+        {
+            _loggedMemoryDbCapture = true;
+            LogSource?.LogInfo($"Captured populated live MemoryDB instance (Characters={instance.Characters.Count})");
+        }
+    }
+
+    private static void PatchMazeState(Harmony harmony)
+    {
+        var postfix = new HarmonyMethod(typeof(MazeStatePatches), nameof(MazeStatePatches.CapturePostfix));
+        var init = typeof(MazeStateService).GetMethod("Initialize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (init != null)
+        {
+            harmony.Patch(init, postfix: postfix);
+            LogSource?.LogInfo("Harmony patched MazeStateService.Initialize");
+        }
+        else
+        {
+            LogSource?.LogWarning("MazeStateService.Initialize not found for Harmony patch");
+        }
+    }
+
+    private static void PatchBattle(Harmony harmony)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var battleAsm = typeof(Assets.Battle.Cache).Assembly;
+        var bcType = battleAsm.GetType("Assets.Battle.BattleController");
+        if (bcType != null)
+        {
+            HandleSkipMethod = bcType.GetMethod("HandleSkipAction", flags);
+            var bcCapturePostfix = new HarmonyMethod(typeof(BattlePatches), nameof(BattlePatches.BattleCapturePostfix));
+            var playback = bcType.GetMethod("Playback", flags);
+            if (playback != null)
+            {
+                harmony.Patch(playback, postfix: bcCapturePostfix);
+                LogSource?.LogInfo("Harmony patched BattleController.Playback");
+            }
+            else
+            {
+                LogSource?.LogWarning("BattleController.Playback not found for Harmony patch");
+            }
+        }
+        else
+        {
+            LogSource?.LogWarning("Assets.Battle.BattleController not found in Battle assembly");
+        }
+
+        var hudType = battleAsm.GetType("Assets.Battle.Overseers.HudOverseer");
+        if (hudType != null)
+        {
+            ProcessSkipClickMethod = hudType.GetMethod("ProcessSkipButtonClick", flags);
+            var init = hudType.GetMethod("Initialize", flags);
+            if (init != null)
+            {
+                harmony.Patch(init, postfix: new HarmonyMethod(typeof(BattlePatches), nameof(BattlePatches.HudInitPostfix)));
+                LogSource?.LogInfo("Harmony patched HudOverseer.Initialize");
+            }
+
+            var dispose = hudType.GetMethod("Dispose", flags);
+            if (dispose != null)
+            {
+                harmony.Patch(dispose, postfix: new HarmonyMethod(typeof(BattlePatches), nameof(BattlePatches.HudDisposePostfix)));
+                LogSource?.LogInfo("Harmony patched HudOverseer.Dispose");
+            }
+
+            SetSkipAvailMethod = hudType.GetMethod("SetSkipAvaiability", flags);
+            if (SetSkipAvailMethod != null)
+            {
+                harmony.Patch(SetSkipAvailMethod, prefix: new HarmonyMethod(typeof(BattlePatches), nameof(BattlePatches.SetSkipAvaiabilityPrefix)));
+                LogSource?.LogInfo("Harmony patched HudOverseer.SetSkipAvaiability");
+            }
+        }
+        else
+        {
+            LogSource?.LogWarning("Assets.Battle.Overseers.HudOverseer not found in Battle assembly");
+        }
+    }
+
+    internal static bool IsInBattle()
+    {
+        var bc = LiveBattleController;
+        var hud = LiveHudOverseer;
+        return bc != null || hud != null;
+    }
+
+    public override bool Unload()
+    {
+        MenuTimeScale = 1.0f;
+        Time.timeScale = 1.0f;
+        _cts?.Cancel();
+        _listener?.Stop();
+        _listener?.Close();
+        return base.Unload();
+    }
+
+    private void ListenThread()
+    {
+        ListenLoopAsync(_listener, _cts.Token).GetAwaiter().GetResult();
+    }
+
+    private static void HandleContextWorker(object state)
+    {
+        HandleContextAsync((HttpListenerContext)state).GetAwaiter().GetResult();
+    }
+
+    private static async Task ListenLoopAsync(HttpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            HttpListenerContext ctx;
+            try
+            {
+                ctx = await listener.GetContextAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                break;
+            }
+            ThreadPool.QueueUserWorkItem(HandleContextWorker, ctx);
+        }
+    }
+
+    private static async Task HandleContextAsync(HttpListenerContext ctx)
+    {
+        try
+        {
+            var path = ctx.Request.Url?.AbsolutePath ?? "/";
+            if (ctx.Request.HttpMethod == "GET" && path == "/health")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("health", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "GET" && path == "/roster")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("roster", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "GET" && path == "/state")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("state", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "GET" && path == "/ui")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("ui", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "POST" && path == "/debug/toggle")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("debug_toggle", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "POST" && path == "/battle/config")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding ?? Encoding.UTF8);
+                var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("bypass_skip_lock", out var bsl))
+                    BypassSkipLock = bsl.GetBoolean();
+                if (root.TryGetProperty("menu_time_scale", out var mts) || root.TryGetProperty("time_scale", out mts))
+                {
+                    float v = (float)mts.GetDouble();
+                    if (v < MinTimeScale) v = MinTimeScale;
+                    if (v > MaxTimeScale) v = MaxTimeScale;
+                    MenuTimeScale = v;
+                }
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("battle_config", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "POST" && path == "/battle/skip")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("battle_skip", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            if (ctx.Request.HttpMethod == "POST" && path == "/click")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding ?? Encoding.UTF8);
+                var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                int x = root.GetProperty("x").GetInt32();
+                int y = root.GetProperty("y").GetInt32();
+                int holdMs = root.TryGetProperty("hold_ms", out var hp) ? hp.GetInt32() : 20;
+
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("click", x, y, holdMs, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(ctx.Response, 404, "{\"error\":\"not found\"}").ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await WriteJsonAsync(ctx.Response, 500, JsonSerializer.Serialize(new { error = ex.Message })).ConfigureAwait(false);
+            }
+            catch
+            {
+                // ignore response write errors
+            }
+        }
+    }
+
+    private static async Task WriteJsonAsync(HttpListenerResponse resp, int status, string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+        resp.StatusCode = status;
+        resp.ContentType = "application/json";
+        resp.ContentLength64 = bytes.Length;
+        await resp.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+        resp.OutputStream.Close();
+    }
+}
+
+internal sealed class PendingRequest
+{
+    public readonly string Kind;
+    public readonly int X;
+    public readonly int Y;
+    public readonly int HoldMs;
+    public readonly TaskCompletionSource<string> Completion;
+
+    public PendingRequest(string kind, int x, int y, int holdMs, TaskCompletionSource<string> completion)
+    {
+        Kind = kind;
+        X = x;
+        Y = y;
+        HoldMs = holdMs;
+        Completion = completion;
+    }
+}
+
+public class BridgeBehaviour : MonoBehaviour
+{
+    public BridgeBehaviour(IntPtr ptr) : base(ptr) { }
+
+    private void Update()
+    {
+        if (Plugin.MenuTimeScale > 1.0f && Time.timeScale < Plugin.MenuTimeScale)
+            Time.timeScale = Plugin.MenuTimeScale;
+
+        while (Plugin.Queue.TryDequeue(out var req))
+        {
+            try
+            {
+                if (req.Kind == "health")
+                {
+                    var es = EventSystem.current;
+                    bool dbReady = Plugin.LiveMemoryDb != null;
+                    bool inBattle = Plugin.IsInBattle();
+                    bool noaVis = Plugin.NoaDebuggerVisible;
+                    try { noaVis = NoaDebug.IsInitialized && NoaDebug.IsDebuggerVisible; } catch { }
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        width = Screen.width,
+                        height = Screen.height,
+                        has_event_system = es != null,
+                        bypass_skip_lock = Plugin.BypassSkipLock,
+                        menu_time_scale = Plugin.MenuTimeScale,
+                        noa_debugger_visible = noaVis,
+                        in_battle = inBattle,
+                        memory_db_ready = dbReady
+                    });
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "roster")
+                {
+                    var json = ReadRosterJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "state")
+                {
+                    var json = ReadStateJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "ui")
+                {
+                    var json = ReadUiJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "battle_config")
+                {
+                    Time.timeScale = Plugin.MenuTimeScale;
+                    if (Plugin.BypassSkipLock && Plugin.LiveHudOverseer != null && Plugin.SetSkipAvailMethod != null)
+                    {
+                        try
+                        {
+                            Plugin.SetSkipAvailMethod.Invoke(Plugin.LiveHudOverseer, new object[] { true });
+                        }
+                        catch (Exception ex)
+                        {
+                            Plugin.LogSource?.LogError("SetSkipAvaiability failed: " + ex);
+                        }
+                    }
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        bypass_skip_lock = Plugin.BypassSkipLock,
+                        menu_time_scale = Plugin.MenuTimeScale
+                    });
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "debug_toggle")
+                {
+                    var json = ToggleNoaDebuggerJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "battle_skip")
+                {
+                    var json = InvokeBattleSkipJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else
+                {
+                    var (clicked, targetName) = DispatchClick(req.X, req.Y);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        clicked,
+                        target = targetName
+                    });
+                    req.Completion.TrySetResult(json);
+                }
+            }
+            catch (Exception ex)
+            {
+                req.Completion.TrySetException(ex);
+            }
+        }
+    }
+
+    private static (bool clicked, string target) DispatchClick(int topLeftX, int topLeftY)
+    {
+        var es = EventSystem.current;
+        if (es == null)
+            return (false, null);
+
+        var pointer = new PointerEventData(es)
+        {
+            position = new Vector2(topLeftX, Screen.height - topLeftY),
+            button = PointerEventData.InputButton.Left
+        };
+
+        var results = new Il2CppSystem.Collections.Generic.List<RaycastResult>();
+        es.RaycastAll(pointer, results);
+        if (results.Count == 0)
+            return (false, null);
+
+        var hitGo = results[0].gameObject;
+        if (hitGo == null)
+            return (false, null);
+
+        ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerDownHandler);
+        ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerUpHandler);
+        ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerClickHandler);
+        return (true, hitGo.name);
+    }
+
+    private static string ReadRosterJson()
+    {
+        var db = Plugin.LiveMemoryDb;
+        bool dbReady = db != null;
+        var list = new List<object>();
+        if (db == null)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                ok = false,
+                memory_db_ready = false,
+                table_count = 0,
+                debug = "MemoryDB instance not captured yet",
+                error = "MemoryDB instance not captured yet",
+                characters = list
+            });
+        }
+
+        try
+        {
+            var table = db.Characters;
+            if (table == null)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    ok = false,
+                    memory_db_ready = dbReady,
+                    table_count = 0,
+                    debug = "MemoryDB.Characters table is null",
+                    error = "MemoryDB.Characters table is null",
+                    characters = list
+                });
+            }
+
+            int count = table.Count;
+            var items = table.Items;
+            string debugNote;
+            if (items != null)
+            {
+                int ic = items.Count;
+                for (int i = 0; i < ic; i++)
+                {
+                    var ch = items[i];
+                    if (ch == null)
+                        continue;
+                    list.Add(new
+                    {
+                        character_id = ch.CharacterMasterId,
+                        level = ch.Level,
+                        rarity = (int)ch.CharacterRarity
+                    });
+                }
+                debugNote = $"Read {list.Count} rows via KeyedCollection.Items (Count={count}, Items.Count={ic})";
+            }
+            else
+            {
+                var arr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Assets.Api.Client.Character>(count);
+                table.CopyTo(arr, 0);
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    var ch = arr[i];
+                    if (ch == null)
+                        continue;
+                    list.Add(new
+                    {
+                        character_id = ch.CharacterMasterId,
+                        level = ch.Level,
+                        rarity = (int)ch.CharacterRarity
+                    });
+                }
+                debugNote = $"Read {list.Count} rows via CopyTo (Count={count})";
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                ok = true,
+                memory_db_ready = dbReady,
+                table_count = count,
+                debug = debugNote,
+                characters = list
+            });
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadRosterJson failed: " + ex);
+            return JsonSerializer.Serialize(new
+            {
+                ok = false,
+                memory_db_ready = dbReady,
+                table_count = 0,
+                debug = ex.ToString(),
+                error = ex.Message,
+                characters = list
+            });
+        }
+    }
+
+    private static string ToggleNoaDebuggerJson()
+    {
+        try
+        {
+            if (!NoaDebug.IsInitialized)
+            {
+                NoaDebug.Initialize();
+                Plugin.LogSource?.LogInfo("Initialized NoaDebug");
+            }
+
+            if (NoaDebug.IsDebuggerVisible)
+                NoaDebug.Hide();
+            else
+                NoaDebug.Show();
+
+            Plugin.NoaDebuggerVisible = NoaDebug.IsDebuggerVisible;
+            return JsonSerializer.Serialize(new
+            {
+                ok = true,
+                initialized = NoaDebug.IsInitialized,
+                noa_debugger_visible = Plugin.NoaDebuggerVisible
+            });
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ToggleNoaDebuggerJson failed: " + ex);
+            return JsonSerializer.Serialize(new
+            {
+                ok = false,
+                noa_debugger_visible = Plugin.NoaDebuggerVisible,
+                error = ex.Message
+            });
+        }
+    }
+
+    private static string ReadStateJson()
+    {
+        var db = Plugin.LiveMemoryDb;
+        var ms = Plugin.LiveMazeStateService;
+        bool dbReady = db != null;
+        bool inBattle = Plugin.IsInBattle();
+
+        string activeScreen = null;
+        try
+        {
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (scene.IsValid())
+                activeScreen = scene.name;
+        }
+        catch { }
+
+        int? area = null;
+        string progress = null;
+        int? ore = null;
+        var relicIds = new List<long>();
+        var tuneupLevels = new Dictionary<long, int>();
+        var attemptsLeft = new Dictionary<string, int>();
+        var simTowers = new Dictionary<string, object>();
+
+        try
+        {
+            if (ms != null)
+            {
+                if (ms.OreAmount.HasValue)
+                    ore = (int)ms.OreAmount.Value;
+                if (ms.LastReplayedLevelNumber.HasValue)
+                    area = ms.LastReplayedLevelNumber.Value;
+
+                var rx = ms.State;
+                var st = rx != null ? rx.Value : null;
+                if (st != null)
+                {
+                    ore = st.OreAmount;
+                    if (st.Progress != null)
+                        progress = $"{st.Progress.CurrentStep}/{st.Progress.TotalSteps}";
+                    if (st.Relics != null)
+                    {
+                        for (int i = 0; i < st.Relics.Length; i++)
+                        {
+                            if (st.Relics[i] != null)
+                                relicIds.Add(st.Relics[i].RelicMasterId);
+                        }
+                    }
+                    if (st.MazeLevelMasterId.HasValue && db != null && db.MazeLevelsMaster != null)
+                    {
+                        var lvlTable = db.MazeLevelsMaster;
+                        if (lvlTable.Contains(st.MazeLevelMasterId.Value))
+                        {
+                            var ml = lvlTable[st.MazeLevelMasterId.Value];
+                            if (ml != null)
+                                area = ml.LevelNumber;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.maze failed: " + ex.Message);
+        }
+
+        try
+        {
+            if (db != null && db.MazeBonuses != null && db.MazeBonuses.Items != null)
+            {
+                var bonuses = db.MazeBonuses.Items;
+                for (int i = 0; i < bonuses.Count; i++)
+                {
+                    var mb = bonuses[i];
+                    if (mb != null)
+                        tuneupLevels[mb.MazeBonusMasterId] = mb.Level;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.tuneup failed: " + ex.Message);
+        }
+
+        try
+        {
+            var locByMasterId = new Dictionary<long, Assets.Api.Client.Location>();
+            if (db != null && db.Locations != null && db.Locations.Items != null)
+            {
+                var locs = db.Locations.Items;
+                for (int i = 0; i < locs.Count; i++)
+                {
+                    var loc = locs[i];
+                    if (loc != null)
+                        locByMasterId[loc.LocationMasterId] = loc;
+                }
+            }
+
+            var simById = new Dictionary<long, Assets.Api.Client.Simulation>();
+            if (db != null && db.Simulations != null && db.Simulations.Items != null)
+            {
+                var sims = db.Simulations.Items;
+                for (int i = 0; i < sims.Count; i++)
+                {
+                    var sim = sims[i];
+                    if (sim != null)
+                        simById[sim.Id] = sim;
+                }
+            }
+
+            if (db != null && db.SimulationsMaster != null && db.SimulationsMaster.Items != null)
+            {
+                var jstNow = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9));
+                int todayFlag = jstNow.DayOfWeek switch
+                {
+                    DayOfWeek.Monday => (int)DayOfWeekFlags.Monday,
+                    DayOfWeek.Tuesday => (int)DayOfWeekFlags.Tuesday,
+                    DayOfWeek.Wednesday => (int)DayOfWeekFlags.Wednesday,
+                    DayOfWeek.Thursday => (int)DayOfWeekFlags.Thursday,
+                    DayOfWeek.Friday => (int)DayOfWeekFlags.Friday,
+                    DayOfWeek.Saturday => (int)DayOfWeekFlags.Saturday,
+                    DayOfWeek.Sunday => (int)DayOfWeekFlags.Sunday,
+                    _ => 0
+                };
+
+                var masters = db.SimulationsMaster.Items;
+                for (int i = 0; i < masters.Count; i++)
+                {
+                    var sm = masters[i];
+                    if (sm == null)
+                        continue;
+
+                    string towerKey;
+                    if (!sm.Attribute.HasValue)
+                    {
+                        towerKey = "all_attributes";
+                    }
+                    else
+                    {
+                        towerKey = sm.Attribute.Value switch
+                        {
+                            CharacterAttributes.Aggressive => "aggressive",
+                            CharacterAttributes.Smart => "smart",
+                            CharacterAttributes.Shy => "shy",
+                            CharacterAttributes.Cute => "cute",
+                            _ => sm.Attribute.Value.ToString().ToLowerInvariant()
+                        };
+                    }
+
+                    LocationMaster lm = null;
+                    if (db.LocationsMaster != null && db.LocationsMaster.Contains(sm.LocationMasterId))
+                        lm = db.LocationsMaster[sm.LocationMasterId];
+
+                    locByMasterId.TryGetValue(sm.LocationMasterId, out var loc);
+                    simById.TryGetValue(sm.Id, out var sim);
+
+                    int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
+                    bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
+                    int? dailyLimit = (lm != null && lm.DailyTryCount.HasValue) ? lm.DailyTryCount.Value : (int?)null;
+                    int dailyUsed = loc != null ? loc.DailyTryCount : 0;
+                    int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
+                    int clearedSeq = loc != null ? loc.ClearedSequence : 0;
+                    int currentStage = loc != null ? (clearedSeq + 1) : (sim != null ? sim.CurrentStage : 1);
+
+                    if (remaining.HasValue)
+                        attemptsLeft[towerKey] = remaining.Value;
+
+                    simTowers[towerKey] = new
+                    {
+                        simulation_id = sm.Id,
+                        location_master_id = sm.LocationMasterId,
+                        name = sm.Name,
+                        current_stage = currentStage,
+                        cleared_sequence = clearedSeq,
+                        daily_try_limit = dailyLimit,
+                        daily_try_used = dailyUsed,
+                        attempts_left = remaining,
+                        day_of_week_flags = dayFlags,
+                        is_open_today = isOpenToday,
+                        sequence_updated_at = loc != null ? loc.SequenceUpdatedAt.ToString("o") : null
+                    };
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.simulation failed: " + ex.Message);
+        }
+
+        int doneCount = 0;
+        int doingCount = 0;
+        int unsetCount = 0;
+        try
+        {
+            if (db != null && db.Volunteers != null && db.Volunteers.Items != null)
+            {
+                var nowUtc = DateTimeOffset.UtcNow;
+                var volunteers = db.Volunteers.Items;
+                for (int i = 0; i < volunteers.Count; i++)
+                {
+                    var v = volunteers[i];
+                    if (v == null)
+                        continue;
+                    if (!v.StartedAt.HasValue)
+                    {
+                        unsetCount++;
+                        continue;
+                    }
+
+                    int miningMinutes = 0;
+                    if (db.VolunteersMaster != null && db.VolunteersMaster.Contains(v.VolunteerMasterId))
+                    {
+                        var vm = db.VolunteersMaster[v.VolunteerMasterId];
+                        if (vm != null)
+                            miningMinutes = vm.MiningMinutes;
+                    }
+
+                    if (DateTimeOffset.TryParse(v.StartedAt.Value.ToString("o"), out var startedAt))
+                    {
+                        if (nowUtc >= startedAt.AddMinutes(miningMinutes))
+                            doneCount++;
+                        else
+                            doingCount++;
+                    }
+                    else
+                    {
+                        doingCount++;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.extracurricular failed: " + ex.Message);
+        }
+
+        int? miningLevel = null;
+        int? miningPoint = null;
+        int? miningTodaySkipCount = null;
+        try
+        {
+            if (db != null && db.Minings != null && db.Minings.Items != null)
+            {
+                var minings = db.Minings.Items;
+                for (int i = 0; i < minings.Count; i++)
+                {
+                    var m = minings[i];
+                    if (m == null)
+                        continue;
+                    miningLevel = m.CurrentLevel;
+                    miningPoint = m.Point;
+                    miningTodaySkipCount = m.TodaySkipCount;
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.mining failed: " + ex.Message);
+        }
+
+        long? activeTacticId = null;
+        int? exAttemptsLeft = null;
+        int? exDailyTryLimit = null;
+        long? exBestDamage = null;
+        float? exBestDamagePct = null;
+        int? exFirstDifficultSeq = null;
+        try
+        {
+            if (db != null)
+            {
+                var tacticIds = new HashSet<long>();
+                if (db.Tactics != null && db.Tactics.Items != null)
+                {
+                    var tactics = db.Tactics.Items;
+                    for (int i = 0; i < tactics.Count; i++)
+                    {
+                        var t = tactics[i];
+                        if (t != null)
+                            tacticIds.Add(t.TacticMasterId);
+                    }
+                }
+
+                TacticMaster activeTm = null;
+                if (db.TacticsMaster != null && db.TacticsMaster.Items != null)
+                {
+                    var nowUtc = DateTimeOffset.UtcNow;
+                    var tMasters = db.TacticsMaster.Items;
+                    for (int i = 0; i < tMasters.Count; i++)
+                    {
+                        var tm = tMasters[i];
+                        if (tm == null)
+                            continue;
+                        bool inWindow =
+                            DateTimeOffset.TryParse(tm.StartDate.ToString("o"), out var startDt) &&
+                            DateTimeOffset.TryParse(tm.EndDate.ToString("o"), out var endDt) &&
+                            nowUtc >= startDt && nowUtc <= endDt;
+                        if (inWindow)
+                        {
+                            if (activeTm == null || tacticIds.Contains(tm.Id))
+                                activeTm = tm;
+                        }
+                    }
+                    if (activeTm == null)
+                    {
+                        for (int i = 0; i < tMasters.Count; i++)
+                        {
+                            var tm = tMasters[i];
+                            if (tm != null && tacticIds.Contains(tm.Id))
+                            {
+                                activeTm = tm;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (activeTm != null)
+                {
+                    activeTacticId = activeTm.Id;
+                }
+                else if (db.Tactics != null && db.Tactics.Items != null && db.Tactics.Items.Count > 0)
+                {
+                    var firstT = db.Tactics.Items[0];
+                    if (firstT != null)
+                        activeTacticId = firstT.TacticMasterId;
+                }
+
+                LocationMaster exLm = null;
+                if (activeTm != null && db.LocationsMaster != null && db.LocationsMaster.Contains(activeTm.LocationMasterId))
+                {
+                    exLm = db.LocationsMaster[activeTm.LocationMasterId];
+                }
+                else if (db.LocationsMaster != null && db.LocationsMaster.Items != null)
+                {
+                    var allLms = db.LocationsMaster.Items;
+                    for (int i = 0; i < allLms.Count; i++)
+                    {
+                        var candidate = allLms[i];
+                        if (candidate != null && candidate.Type == LocationTypes.SchoolTactic)
+                        {
+                            exLm = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                if (exLm != null)
+                {
+                    exDailyTryLimit = exLm.DailyTryCount.HasValue ? exLm.DailyTryCount.Value : (int?)null;
+                    int exDailyUsed = 0;
+                    if (db.Locations != null && db.Locations.Items != null)
+                    {
+                        var locs = db.Locations.Items;
+                        for (int i = 0; i < locs.Count; i++)
+                        {
+                            var loc = locs[i];
+                            if (loc != null && loc.LocationMasterId == exLm.Id)
+                            {
+                                exDailyUsed = loc.DailyTryCount;
+                                break;
+                            }
+                        }
+                    }
+                    exAttemptsLeft = exDailyTryLimit.HasValue
+                        ? Math.Max(0, exDailyTryLimit.Value - exDailyUsed)
+                        : (int?)null;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.exercises.tactics failed: " + ex.Message);
+        }
+
+        try
+        {
+            if (db != null && db.TacticDayResults != null && db.TacticDayResults.Items != null)
+            {
+                var dayResults = db.TacticDayResults.Items;
+                DateTimeOffset bestAt = DateTimeOffset.MinValue;
+                for (int i = 0; i < dayResults.Count; i++)
+                {
+                    var tdr = dayResults[i];
+                    if (tdr == null)
+                        continue;
+                    if (DateTimeOffset.TryParse(tdr.LastReceivedAt.ToString("o"), out var recvAt))
+                    {
+                        if (recvAt >= bestAt)
+                        {
+                            bestAt = recvAt;
+                            exFirstDifficultSeq = tdr.FirstDifficultSequence.HasValue
+                                ? tdr.FirstDifficultSequence.Value
+                                : (int?)null;
+                        }
+                    }
+                    else if (!exFirstDifficultSeq.HasValue && tdr.FirstDifficultSequence.HasValue)
+                    {
+                        exFirstDifficultSeq = tdr.FirstDifficultSequence.Value;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.exercises.day_results failed: " + ex.Message);
+        }
+
+        try
+        {
+            if (db != null && db.TacticStageResults != null && db.TacticStageResults.Items != null)
+            {
+                var stageResults = db.TacticStageResults.Items;
+                for (int i = 0; i < stageResults.Count; i++)
+                {
+                    var tsr = stageResults[i];
+                    if (tsr == null)
+                        continue;
+                    if (activeTacticId.HasValue && tsr.TacticMasterId != activeTacticId.Value)
+                        continue;
+                    if (!exBestDamage.HasValue || tsr.Damage > exBestDamage.Value)
+                        exBestDamage = tsr.Damage;
+                    if (!exBestDamagePct.HasValue || tsr.DamagePercent > exBestDamagePct.Value)
+                        exBestDamagePct = tsr.DamagePercent;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.exercises.stage_results failed: " + ex.Message);
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            memory_db_ready = dbReady,
+            active_screen = activeScreen,
+            in_battle = inBattle,
+            maze = new
+            {
+                area,
+                progress,
+                ore,
+                relic_ids = relicIds,
+                tuneup_levels = tuneupLevels
+            },
+            simulation = new
+            {
+                attempts_left = attemptsLeft,
+                towers = simTowers
+            },
+            extracurricular = new
+            {
+                done_count = doneCount,
+                doing_count = doingCount,
+                unset_count = unsetCount
+            },
+            mining = new
+            {
+                current_level = miningLevel,
+                point = miningPoint,
+                today_skip_count = miningTodaySkipCount
+            },
+            exercises = new
+            {
+                active_tactic_id = activeTacticId,
+                attempts_left = exAttemptsLeft,
+                daily_try_limit = exDailyTryLimit,
+                best_damage = exBestDamage,
+                best_damage_pct = exBestDamagePct,
+                first_difficult_sequence = exFirstDifficultSeq
+            }
+        });
+    }
+
+    private static readonly Regex RichTextTagRx = new Regex("<[^>]+>", RegexOptions.Compiled);
+
+    private static string ReadUiJson()
+    {
+        string activeScreen = null;
+        try
+        {
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (scene.IsValid())
+                activeScreen = scene.name;
+        }
+        catch { }
+
+        int screenW = Screen.width;
+        int screenH = Screen.height;
+
+        var canvasPairs = new List<KeyValuePair<string, int>>();
+        try
+        {
+            var canvases = UnityEngine.Object.FindObjectsOfType<Canvas>(false);
+            if (canvases != null)
+            {
+                for (int i = 0; i < canvases.Length; i++)
+                {
+                    var c = canvases[i];
+                    if (c == null || !c.isActiveAndEnabled || !c.isRootCanvas)
+                        continue;
+                    canvasPairs.Add(new KeyValuePair<string, int>(c.name, c.sortingOrder));
+                }
+                for (int i = 0; i < canvasPairs.Count - 1; i++)
+                {
+                    for (int j = i + 1; j < canvasPairs.Count; j++)
+                    {
+                        if (canvasPairs[j].Value > canvasPairs[i].Value)
+                        {
+                            var tmp = canvasPairs[i];
+                            canvasPairs[i] = canvasPairs[j];
+                            canvasPairs[j] = tmp;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadUiJson.canvases failed: " + ex.Message);
+        }
+
+        var canvasOut = new List<object>();
+        for (int i = 0; i < canvasPairs.Count; i++)
+            canvasOut.Add(new { name = canvasPairs[i].Key, sorting_order = canvasPairs[i].Value });
+
+        var buttonsOut = new List<object>();
+        try
+        {
+            var btns = UnityEngine.Object.FindObjectsOfType<Button>(false);
+            var corners = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
+            if (btns != null)
+            {
+                for (int i = 0; i < btns.Length && buttonsOut.Count < 120; i++)
+                {
+                    try
+                    {
+                        var btn = btns[i];
+                        if (btn == null || !btn.gameObject.activeInHierarchy || !btn.isActiveAndEnabled || !btn.interactable)
+                            continue;
+
+                        var rt = btn.GetComponent<RectTransform>();
+                        if (rt == null)
+                            continue;
+
+                        var canvas = btn.GetComponentInParent<Canvas>();
+                        Camera cam = null;
+                        if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                            cam = canvas.worldCamera;
+
+                        rt.GetWorldCorners(corners);
+                        Vector3 mid = (corners[0] + corners[2]) * 0.5f;
+                        Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
+                        int px = Mathf.RoundToInt(sp.x);
+                        int py = screenH - Mathf.RoundToInt(sp.y);
+                        if (px < 0 || py < 0 || px > screenW || py > screenH)
+                            continue;
+
+                        string txt = ExtractButtonText(btn.gameObject);
+                        string hPath = BuildHierarchyPath(btn.transform, 4);
+                        buttonsOut.Add(new
+                        {
+                            name = btn.gameObject.name,
+                            path = hPath,
+                            text = txt,
+                            x = px,
+                            y = py,
+                            interactable = true
+                        });
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadUiJson.buttons failed: " + ex.Message);
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            active_screen = activeScreen,
+            screen_width = screenW,
+            screen_height = screenH,
+            canvases = canvasOut,
+            buttons = buttonsOut
+        });
+    }
+
+    private static string ExtractButtonText(GameObject go)
+    {
+        try
+        {
+            var tmps = go.GetComponentsInChildren<TMP_Text>(false);
+            if (tmps != null)
+            {
+                for (int i = 0; i < tmps.Length; i++)
+                {
+                    if (tmps[i] == null || string.IsNullOrWhiteSpace(tmps[i].text))
+                        continue;
+                    string cleaned = RichTextTagRx.Replace(tmps[i].text, "").Trim();
+                    if (!string.IsNullOrEmpty(cleaned))
+                        return cleaned;
+                }
+            }
+            var uiTexts = go.GetComponentsInChildren<Text>(false);
+            if (uiTexts != null)
+            {
+                for (int i = 0; i < uiTexts.Length; i++)
+                {
+                    if (uiTexts[i] == null || string.IsNullOrWhiteSpace(uiTexts[i].text))
+                        continue;
+                    string cleaned = RichTextTagRx.Replace(uiTexts[i].text, "").Trim();
+                    if (!string.IsNullOrEmpty(cleaned))
+                        return cleaned;
+                }
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static string BuildHierarchyPath(Transform tr, int maxSegments)
+    {
+        var parts = new List<string>();
+        var cur = tr;
+        while (cur != null && parts.Count < maxSegments)
+        {
+            parts.Add(cur.name);
+            cur = cur.parent;
+        }
+        parts.Reverse();
+        return string.Join("/", parts);
+    }
+
+    private static string InvokeBattleSkipJson()
+    {
+        try
+        {
+            if (Plugin.BypassSkipLock && Plugin.LiveHudOverseer != null && Plugin.SetSkipAvailMethod != null)
+            {
+                Plugin.SetSkipAvailMethod.Invoke(Plugin.LiveHudOverseer, new object[] { true });
+            }
+
+            if (Plugin.LiveBattleController != null && Plugin.HandleSkipMethod != null)
+            {
+                Plugin.HandleSkipMethod.Invoke(Plugin.LiveBattleController, null);
+                return JsonSerializer.Serialize(new { ok = true, skipped = true, reason = "BattleController.HandleSkipAction invoked" });
+            }
+
+            if (Plugin.LiveHudOverseer != null && Plugin.ProcessSkipClickMethod != null)
+            {
+                Plugin.ProcessSkipClickMethod.Invoke(Plugin.LiveHudOverseer, null);
+                return JsonSerializer.Serialize(new { ok = true, skipped = true, reason = "HudOverseer.ProcessSkipButtonClick invoked" });
+            }
+
+            return JsonSerializer.Serialize(new { ok = true, skipped = false, reason = "Not in active battle" });
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("InvokeBattleSkipJson failed: " + ex);
+            return JsonSerializer.Serialize(new { ok = false, skipped = false, reason = ex.Message });
+        }
+    }
+}
+
+internal static class BattlePatches
+{
+    [HarmonyPostfix]
+    public static void BattleCapturePostfix(object __instance)
+    {
+        if (__instance != null)
+            Plugin.LiveBattleController = __instance;
+    }
+
+    [HarmonyPostfix]
+    public static void HudInitPostfix(object __instance)
+    {
+        if (__instance != null)
+            Plugin.LiveHudOverseer = __instance;
+    }
+
+    [HarmonyPostfix]
+    public static void HudDisposePostfix()
+    {
+        Plugin.LiveHudOverseer = null;
+        Plugin.LiveBattleController = null;
+    }
+
+    [HarmonyPrefix]
+    public static void SetSkipAvaiabilityPrefix(ref bool __0)
+    {
+        if (Plugin.BypassSkipLock)
+            __0 = true;
+    }
+}
+
+internal static class MemoryDbPatches
+{
+    [HarmonyPostfix]
+    public static void CapturePostfix(MemoryDB __instance)
+    {
+        Plugin.CaptureMemoryDb(__instance);
+    }
+}
+
+internal static class MazeStatePatches
+{
+    [HarmonyPostfix]
+    public static void CapturePostfix(MazeStateService __instance)
+    {
+        if (__instance != null)
+            Plugin.LiveMazeStateService = __instance;
+    }
+}

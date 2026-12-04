@@ -17,11 +17,11 @@ window:
   bridge_url: http://127.0.0.1:8766
   bridge_timeout_sec: 1.5
   bypass_skip_lock: true
-  battle_time_scale: 2.0
+  battle_time_scale: 4.0
   min_battle_interval_sec: 1.0
 start_area:
-  mode: progression
-  target_area: 56
+  mode: fixed
+  target_area: 90
 combat:
   auto_skip: true
   skip_retry_sec: 1.5
@@ -347,3 +347,23 @@ simulation:
   auto_formation: attack
   equip_memory: true
   stop_on_zero_attempts: true
+extracurricular:
+  enabled: true
+  collect_all: true
+  do_all: true
+  allow_gem_refresh: false
+  idle_mining_collect: true
+  allow_gem_time_saving: false
+exercises:
+  difficulty: highest
+  auto_skip: true
+  stop_on_zero_attempts: true
+  max_defeat_retries: 1
+  auto_formation: none
+  equip_memory: true
+daily:
+  run_extracurricular: true
+  run_idle_mining: true
+  run_simulation: true
+  run_exercises: true
+  run_maze_dive: false

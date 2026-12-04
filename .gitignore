@@ -11,6 +11,14 @@ explore_captures/
 build/
 dist/
 
+# Local-only RE dumps and personal runtime state
 re_dump/
-# Local-only internal bridge / RE artifacts
-bridge_plugin/
+roster.yaml
+tuneup_state.json
+mockup-ui.pdf
+spike_background_test.ps1
+spike_explore.py
+
+# Build artifacts for BepInEx Direct Bridge plugin
+bridge_plugin/bin/
+bridge_plugin/obj/

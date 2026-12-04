@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>MuvLuvBridge</AssemblyName>
+    <RootNamespace>MuvLuvBridge</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Games\MuvLuvGGX</GameDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" IncludeAssets="compile" />
+    <PackageReference Include="BepInEx.PluginInfoProps" Version="2.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="$(GameDir)\BepInEx\interop\Il2Cppmscorlib.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Il2CppSystem.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Il2CppSystem.Core.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.CoreModule.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.UI.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.UIModule.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Unity.TextMeshPro.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Api.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Battle.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\GameUi.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UniRx.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Noa.NoaDebugger.Runtime.dll" />
+  </ItemGroup>
+</Project>
