@@ -680,7 +680,7 @@ class TuneUpSpender:
                 continue
             if want_sub:
                 opt_sub = _norm_sub(str(opt.get("sub_tab") or ""))
-                if opt_sub and opt_sub != want_sub:
+                if not opt_sub or opt_sub != want_sub:
                     continue
             if opt_name == want_item:
                 return opt

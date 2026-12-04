@@ -1505,3 +1505,41 @@ def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
     # Artifact - ATK (Lv91/100, cost 120 <= 300) and Unmatched Custom Item (graceful fallback) remain in user order.
     assert planned_names == ["Artifact - ATK", "Unmatched Custom Item"]
     assert min_unaff == 500
+
+
+def test_background_tuneup_planner_distinguishes_artifact_subtabs():
+    cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=False,
+        priority_queue=[
+            TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - AS", target_mode="max"),
+            TuneUpRule(tab="Artifacts", sub_tab="Agile", item="Artifact - AS", target_mode="max"),
+            TuneUpRule(tab="Artifacts", sub_tab="Agile", item="Artifact - CRT", target_mode="max"),
+        ],
+    )
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    spender = TuneUpSpender(cfg=cfg, input_ctrl=None, ocr=None, logger=_DummyLogger())
+    live_options = [
+        {"kind": "artifact", "name": "Artifact - AS", "sub_tab": "Physical", "current_level": 100, "max_level": 100, "cost_x1": None},
+        {"kind": "artifact", "name": "Artifact - AS", "sub_tab": "Agility", "current_level": 90, "max_level": 100, "cost_x1": 100},
+        {"kind": "artifact", "name": "Artifact - CRT", "sub_tab": "Physical", "current_level": 100, "max_level": 100, "cost_x1": None},
+        {"kind": "artifact", "name": "Artifact - CRT", "sub_tab": "Agility", "current_level": 90, "max_level": 100, "cost_x1": 100},
+    ]
+
+    planned, _ = spender._plan_spend_queue(
+        ore=500,
+        session_lvmax=set(),
+        daily_exhausted=False,
+        live_options=live_options,
+    )
+    assert [(r.sub_tab, r.item) for r, _, _ in planned] == [
+        ("Agile", "Artifact - AS"),
+        ("Agile", "Artifact - CRT"),
+    ]

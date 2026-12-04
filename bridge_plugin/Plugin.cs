@@ -1061,7 +1061,11 @@ public class BridgeBehaviour : MonoBehaviour
                                                 {
                                                     var bm = db.MazeBonusesMaster[mzOpt.MazeBonusMasterId];
                                                     if (bm != null)
+                                                    {
                                                         optName = bm.Name ?? "";
+                                                        if (bm.CharacterType.HasValue)
+                                                            subTab = bm.CharacterType.Value.ToString();
+                                                    }
                                                 }
                                                 if (maxLv <= 0 || curLv < maxLv)
                                                 {
