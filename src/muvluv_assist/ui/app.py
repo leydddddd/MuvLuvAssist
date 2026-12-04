@@ -635,12 +635,18 @@ class PriorityListEditor(QWidget):
         btn_col.addStretch(1)
         layout.addLayout(btn_col)
 
-    def set_items(self, items: list[tuple[str, bool]]) -> None:
+    def set_items(
+        self,
+        items: list[tuple[str, bool]],
+        tooltips: dict[str, str] | None = None,
+    ) -> None:
         self.list_widget.clear()
         for label, checked in items:
             item = QListWidgetItem(label)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            if tooltips and label in tooltips:
+                item.setToolTip(tooltips[label])
             self.list_widget.addItem(item)
 
     def checked_labels(self) -> list[str]:
@@ -2352,7 +2358,7 @@ class MainWindow(QMainWindow):
             self.append_log("[WARN] No relics found in MasterDB.")
             return
         self.relic_editor.set_items(
-            [r.name for r in recs],
+            [(r.name, True) for r in recs],
             tooltips={r.name: f"[Score {r.score:.0f}] {r.description}" for r in recs},
         )
         self.append_log(f"[INFO] Auto-filled top {len(recs)} smart relics from MasterDB")
