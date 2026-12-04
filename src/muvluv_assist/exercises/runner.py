@@ -515,6 +515,26 @@ class ExercisesRunner:
                 )
             return "WAIT"
 
+        can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
+            self.input_ctrl, "trigger_battle_skip"
+        )
+        bridge_retry = min(float(self.cfg.combat.skip_retry_sec), 0.35)
+        if can_bridge_skip and (
+            self._last_skip_click_at is None
+            or (now - self._last_skip_click_at) >= bridge_retry
+        ):
+            try:
+                res = self.input_ctrl.trigger_battle_skip()
+                if isinstance(res, dict) and res.get("skipped"):
+                    self._last_skip_click_at = now
+                    self._combat_wait_logged = False
+                    self.logger.status(
+                        f"[Exercises #{self.run_num}] [MemoryDB] Combat -> skipped via Direct Bridge"
+                    )
+                    return "Combat -> SKIP"
+            except Exception:
+                pass
+
         if (
             self._last_skip_click_at is not None
             and (now - self._last_skip_click_at) < self.cfg.combat.skip_retry_sec
@@ -523,20 +543,6 @@ class ExercisesRunner:
 
         ui_skip_pt = self._ui_btn("skip")
         if has_skip_button(bgr) or ui_skip_pt is not None:
-            if getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
-                self.input_ctrl, "trigger_battle_skip"
-            ):
-                try:
-                    res = self.input_ctrl.trigger_battle_skip()
-                    if isinstance(res, dict) and res.get("skipped"):
-                        self._last_skip_click_at = now
-                        self._combat_wait_logged = False
-                        self.logger.status(
-                            f"[Exercises #{self.run_num}] [MemoryDB] Combat -> skipped via Direct Bridge"
-                        )
-                        return "Combat -> SKIP"
-                except Exception:
-                    pass
             src = self._click_node(hwnd, client_size, "skip", COMBAT_SKIP_BOX.center)
             if src is None:
                 return "WAIT"

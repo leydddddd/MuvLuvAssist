@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from muvluv_assist.config import EventConfig, RouteConfig, ShopConfig, SupportConfig
+from muvluv_assist.maze.advisor import score_relic_text
 from muvluv_assist.maze.states import ScreenState
 from muvluv_assist.vision.matcher import classify_button_color, has_pink_cta_bottom_right
 from muvluv_assist.vision.ocr import OcrEngine, OcrLine, parse_int
@@ -244,6 +245,8 @@ def choose_relic_card(
     bgr: np.ndarray,
     ocr: OcrEngine,
     relic_priority: list[str],
+    *,
+    use_smart_fallback: bool = False,
 ) -> tuple[tuple[int, int], str]:
     """Score the 3 `SELECT_RELIC` cards against `relic_priority` and return `(center_xy, summary)`."""
     img = _validate_bgr(bgr)
@@ -281,6 +284,27 @@ def choose_relic_card(
             RELIC_CARD_BOXES[best_idx].center,
             f"Relic card {best_idx + 1}: {chosen_title} (matched {matched_kw!r})",
         )
+
+    # Smart Advisor fallback (opt-in): score OCR'd relic text when no manual keyword matched.
+    if use_smart_fallback:
+        advisor_best_idx = 0
+        advisor_best_val = 0.0
+        advisor_best_tags: list[str] = []
+        for idx, (title, body) in enumerate(parsed):
+            val, tags = score_relic_text(title, body)
+            if val > advisor_best_val:
+                advisor_best_val = val
+                advisor_best_idx = idx
+                advisor_best_tags = tags
+
+        if advisor_best_val > 0.0 and advisor_best_tags:
+            adv_title = parsed[advisor_best_idx][0] or parsed[advisor_best_idx][1] or f"card_{advisor_best_idx + 1}"
+            tag_str = ",".join(advisor_best_tags[:3])
+            return (
+                RELIC_CARD_BOXES[advisor_best_idx].center,
+                f"Relic card {advisor_best_idx + 1}: {adv_title} (advisor score={advisor_best_val:.0f} [{tag_str}])",
+            )
+
     return (
         RELIC_CARD_BOXES[0].center,
         f"Relic card 1: {chosen_title} (fallback)",

@@ -517,43 +517,50 @@ class MazeRunner:
         client_size: tuple[int, int],
         now: float,
     ) -> str:
-        if self.cfg.combat.auto_skip and has_skip_button(bgr):
-            ready = (
+        if self.cfg.combat.auto_skip:
+            can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
+                self.input_ctrl, "trigger_battle_skip"
+            )
+            bridge_retry = min(float(self.cfg.combat.skip_retry_sec), 0.35)
+            if can_bridge_skip and (
                 self._last_skip_click_at is None
-                or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
-            )
-            if ready:
-                if getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
-                    self.input_ctrl, "trigger_battle_skip"
-                ):
-                    try:
-                        res = self.input_ctrl.trigger_battle_skip()
-                        if isinstance(res, dict) and res.get("skipped"):
-                            self._last_skip_click_at = now
-                            self._combat_wait_logged = False
-                            self.logger.status(
-                                f"[Run #{self.run_num} | Area {self._area_str()}] [MemoryDB] Combat -> skipped via Direct Bridge"
-                            )
-                            return "Combat -> SKIP"
-                    except Exception:
-                        pass
-                skip_pt = (
-                    self._tick_ui_match.buttons.get("skip")
-                    if self._tick_ui_match is not None
-                    else None
+                or (now - self._last_skip_click_at) >= bridge_retry
+            ):
+                try:
+                    res = self.input_ctrl.trigger_battle_skip()
+                    if isinstance(res, dict) and res.get("skipped"):
+                        self._last_skip_click_at = now
+                        self._combat_wait_logged = False
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()}] [MemoryDB] Combat -> skipped via Direct Bridge"
+                        )
+                        return "Combat -> SKIP"
+                except Exception:
+                    pass
+
+            if has_skip_button(bgr):
+                ready = (
+                    self._last_skip_click_at is None
+                    or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
                 )
-                btn_src = "UI" if skip_pt is not None else "OCR"
-                if self._click(hwnd, skip_pt or COMBAT_SKIP_BOX.center, client_size):
-                    self._last_skip_click_at = now
-                    self._combat_wait_logged = False
-                    self.logger.status(
-                        f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] Combat -> clicked SKIP"
+                if ready:
+                    skip_pt = (
+                        self._tick_ui_match.buttons.get("skip")
+                        if self._tick_ui_match is not None
+                        else None
                     )
-                    return "Combat -> SKIP"
-            self.logger.debug(
-                f"[Run #{self.run_num}] Combat SKIP cooldown active -> waiting"
-            )
-            return "WAIT"
+                    btn_src = "UI" if skip_pt is not None else "OCR"
+                    if self._click(hwnd, skip_pt or COMBAT_SKIP_BOX.center, client_size):
+                        self._last_skip_click_at = now
+                        self._combat_wait_logged = False
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] Combat -> clicked SKIP"
+                        )
+                        return "Combat -> SKIP"
+                self.logger.debug(
+                    f"[Run #{self.run_num}] Combat SKIP cooldown active -> waiting"
+                )
+                return "WAIT"
 
         if not self._combat_wait_logged:
             self._combat_wait_logged = True
@@ -646,7 +653,9 @@ class MazeRunner:
                             )
                             return desc
 
-        xy, desc = choose_relic_card(bgr, self.ocr, self.cfg.relic_priority)
+        xy, desc = choose_relic_card(
+            bgr, self.ocr, self.cfg.relic_priority, use_smart_fallback=True
+        )
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(

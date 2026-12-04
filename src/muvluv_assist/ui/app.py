@@ -2101,6 +2101,11 @@ class MainWindow(QMainWindow):
         relic_add_row.addWidget(self.relic_search_combo, 1)
         relic_add_row.addWidget(self.relic_add_btn)
         relic_layout.addLayout(relic_add_row)
+        self.relic_auto_fill_btn = QPushButton("Auto-Fill Smart Relic Priority", relic_box)
+        self.relic_auto_fill_btn.setObjectName("ActionSecondary")
+        self.relic_auto_fill_btn.setToolTip("Rank relics from offline MasterDB by rarity & combat value.")
+        self.relic_auto_fill_btn.clicked.connect(self._auto_fill_smart_relics)
+        relic_layout.addWidget(self.relic_auto_fill_btn)
         self._populate_relic_picker()
 
         # Route Card
@@ -2328,6 +2333,29 @@ class MainWindow(QMainWindow):
         self.relic_editor.add_item(name, checked=True, tooltip=tooltip)
         self.relic_search_combo.setCurrentIndex(-1)
         self.relic_search_combo.clearEditText()
+
+    def _auto_fill_smart_relics(self) -> None:
+        from muvluv_assist.maze.advisor import recommend_relic_priority
+
+        db = getattr(self, "_solver_db", None)
+        if db is None:
+            try:
+                from muvluv_assist.data.master_db import load_master_db
+
+                db = load_master_db()
+                self._solver_db = db
+            except Exception as exc:
+                self.append_log(f"[WARN] Could not load MasterDB for smart relics: {exc}")
+                return
+        recs = recommend_relic_priority(db, strategy="balanced", limit=25)
+        if not recs:
+            self.append_log("[WARN] No relics found in MasterDB.")
+            return
+        self.relic_editor.set_items(
+            [r.name for r in recs],
+            tooltips={r.name: f"[Score {r.score:.0f}] {r.description}" for r in recs},
+        )
+        self.append_log(f"[INFO] Auto-filled top {len(recs)} smart relics from MasterDB")
 
     def _on_tuneup_tab_selected(self, tab_name: str) -> None:
         self._active_tuneup_tab = tab_name

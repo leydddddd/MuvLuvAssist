@@ -574,25 +574,31 @@ class SimulationRunner:
                 )
             return "WAIT"
 
+        can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
+            self.input_ctrl, "trigger_battle_skip"
+        )
+        bridge_retry = min(float(self.cfg.combat.skip_retry_sec), 0.35)
+        if can_bridge_skip and (
+            self._last_skip_click_at is None
+            or (now - self._last_skip_click_at) >= bridge_retry
+        ):
+            try:
+                res = self.input_ctrl.trigger_battle_skip()
+                if isinstance(res, dict) and res.get("skipped"):
+                    self._last_skip_click_at = now
+                    self._combat_wait_logged = False
+                    self.logger.status(
+                        f"[Sim #{self.run_num} | Stage {self._stage_str()}] [MemoryDB] Combat -> skipped via Direct Bridge"
+                    )
+                    return "Combat -> SKIP"
+            except Exception:
+                pass
+
         if self._last_skip_click_at is not None and (now - self._last_skip_click_at) < self.cfg.combat.skip_retry_sec:
             return "WAIT"
 
         ui_skip_pt = self._ui_btn("skip")
         if has_skip_button(bgr) or ui_skip_pt is not None:
-            if getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
-                self.input_ctrl, "trigger_battle_skip"
-            ):
-                try:
-                    res = self.input_ctrl.trigger_battle_skip()
-                    if isinstance(res, dict) and res.get("skipped"):
-                        self._last_skip_click_at = now
-                        self._combat_wait_logged = False
-                        self.logger.status(
-                            f"[Sim #{self.run_num} | Stage {self._stage_str()}] [MemoryDB] Combat -> skipped via Direct Bridge"
-                        )
-                        return "Combat -> SKIP"
-                except Exception:
-                    pass
             btn_src = "UI" if ui_skip_pt is not None else "OCR"
             if not self._click(hwnd, ui_skip_pt or COMBAT_SKIP_BOX.center, client_size):
                 return "WAIT"

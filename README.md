@@ -80,7 +80,7 @@ muvluv-assist-ui
 ## Milestones & Roadmap
 
 - [x] **Milestone 1 — Full Live Account Sync**: Expand one-click game sync beyond unit levels to automatically read skills, memories, modules, actuators, mining timers, volunteers, and active missions.
-- [ ] **Milestone 2 — Smart Maze Relic & Tune-Up Advisor**: Score relic choices and tune-up upgrades automatically using offline game data to boost Maze Dive clear rates.
+- [x] **Milestone 2 — Smart Maze Relic & Tune-Up Advisor**: Score relic choices and tune-up upgrades automatically using offline game data to boost Maze Dive clear rates.
 - [ ] **Milestone 3 — Team Builder for Every Mode**: Expand the 6-unit team solver from Battle Simulation to cover Main Quests, Maze Bosses, Exercises, and Circle Battles.
 - [ ] **Milestone 4 — Resource & Upgrade Planner**: Add an offline calculator to compute exact upgrade material costs and highlight the best stages to farm for your roster.
 - [ ] **Milestone 5 — Expanded One-Click Daily Routine**: Add automatic Login Bonus collection, Mission claiming, and Daily Spot interactions into the Daily Routine runner.
