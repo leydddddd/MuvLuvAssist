@@ -86,8 +86,15 @@ pip install --no-deps -e .
 
 This registers three console entrypoints: `muvluv-assist`, `muvluv-assist-ui`, and `muvluv-assist-mcp`.
 
-### Building the Direct Bridge Plugin (Optional)
+### Installing or Building the Direct Bridge Plugin (Optional)
 
+#### One-Click Setup (Recommended)
+1. Open the Desktop UI (`muvluv-assist-ui`) → **Settings → Direct Bridge Options**.
+2. Click **Install / Update Bridge Plugin...** and select your `MuvLuvGGX` folder.
+3. If **BepInEx 6 (Unity.IL2CPP x64)** is not yet installed, `MuvLuvAssist` will offer to automatically download and install it alongside `MuvLuvBridge.dll`.
+4. Restart the game, verify `http://127.0.0.1:8766/health`, and select **Direct Bridge** mode. *(Use **Uninstall Bridge...** anytime to cleanly remove `MuvLuvBridge.dll` or BepInEx 6.)*
+
+#### Building from Source / Packaging a Release
 1. Install **BepInEx 6 (Unity.IL2CPP x64)** into your `MuvLuvGGX` directory and launch the game once so `BepInEx\interop\*.dll` assemblies are generated.
 2. Build `bridge_plugin/MuvLuvBridge.csproj`, passing your game directory via `-p:GameDir`:
 
@@ -95,8 +102,11 @@ This registers three console entrypoints: `muvluv-assist`, `muvluv-assist-ui`, a
 dotnet build bridge_plugin\MuvLuvBridge.csproj -p:GameDir="C:\Games\MuvLuvGGX"
 ```
 
-3. Copy `bridge_plugin\bin\Debug\net6.0\MuvLuvBridge.dll` into `<GameDir>\BepInEx\plugins\`.
-4. Launch the game; verify the bridge is active at `http://127.0.0.1:8766/health`, and select **Direct Bridge** in the Desktop UI (or set `input_mode: bridge` in `config.yaml`).
+3. Or package a full Windows release zip (`MuvLuvAssist.exe` + `MuvLuvBridge.dll` + `config.yaml` + `README.md`):
+
+```powershell
+.\scripts\package_release.ps1 -GameDir "C:\Games\MuvLuvGGX"
+```
 
 ---
 

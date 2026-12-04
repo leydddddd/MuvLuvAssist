@@ -161,3 +161,60 @@ def test_detect_game_dir_falls_back_to_common_candidates(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(bridge_installer, "_common_game_dir_candidates", lambda: [tmp_path / "nope"])
     assert detect_game_dir() is None
+
+
+def test_install_bridge_plugin_auto_installs_bepinex_from_zip(tmp_path: Path):
+    import zipfile
+
+    game_dir = tmp_path / "game"
+    _touch(game_dir / GAME_EXE_NAME)
+    src_dll = _touch(tmp_path / "build" / BRIDGE_DLL_NAME, b"bridge-v2")
+
+    bep_zip = tmp_path / "BepInEx-Unity.IL2CPP-win-x64.zip"
+    with zipfile.ZipFile(bep_zip, "w") as zf:
+        zf.writestr("winhttp.dll", b"doorstop")
+        zf.writestr("doorstop_config.ini", "[General]\nenabled=true\n")
+        zf.writestr("BepInEx/core/BepInEx.Core.dll", b"core")
+
+    result = bridge_installer.install_bridge_plugin(
+        game_dir,
+        source_dll=src_dll,
+        auto_install_bepinex=True,
+        bepinex_zip=bep_zip,
+    )
+    assert result.ok is True
+    assert (game_dir / "winhttp.dll").is_file()
+    assert (game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME).read_bytes() == b"bridge-v2"
+
+
+def test_install_bepinex_rejects_zip_slip(tmp_path: Path):
+    import zipfile
+
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    bad_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.txt", b"nope")
+
+    result = bridge_installer.install_bepinex(game_dir, archive_path=bad_zip)
+    assert result.ok is False
+    assert "unsafe zip entry" in result.message.lower()
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_uninstall_bridge_plugin_only_and_with_bepinex(tmp_path: Path):
+    game_dir = tmp_path / "game"
+    _touch(game_dir / "winhttp.dll", b"doorstop")
+    _touch(game_dir / "doorstop_config.ini", b"cfg")
+    _touch(game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME, b"bridge")
+
+    res_plugin = bridge_installer.uninstall_bridge_plugin(game_dir, remove_bepinex=False)
+    assert res_plugin.ok is True
+    assert not (game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME).exists()
+    assert (game_dir / "winhttp.dll").is_file()
+
+    res_all = bridge_installer.uninstall_bridge_plugin(game_dir, remove_bepinex=True)
+    assert res_all.ok is True
+    assert not (game_dir / "winhttp.dll").exists()
+    assert not (game_dir / "doorstop_config.ini").exists()
+    assert not (game_dir / "BepInEx").exists()

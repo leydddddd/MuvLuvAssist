@@ -697,6 +697,7 @@ def test_bridge_time_scale_spin_accepts_up_to_10x_and_clamps_out_of_range(tmp_pa
 
 
 def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
     from muvluv_assist.bridge_installer import InstallResult
 
     app = _qt_app()
@@ -730,8 +731,12 @@ def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Pa
             "muvluv_assist.ui.app.QMessageBox.warning",
             lambda _parent, title, text: warn_calls.append((title, text)),
         )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.question",
+            lambda *_args, **_kwargs: QMessageBox.StandardButton.No,
+        )
 
-        def fake_install_ok(game_dir: Path) -> InstallResult:
+        def fake_install_ok(game_dir: Path, **_kwargs) -> InstallResult:
             installed_dirs.append(game_dir)
             return InstallResult(ok=True, message="Installed OK", dest_path=game_dir / "BepInEx" / "plugins" / "MuvLuvBridge.dll")
 
@@ -744,11 +749,28 @@ def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Pa
 
         monkeypatch.setattr(
             "muvluv_assist.ui.app.install_bridge_plugin",
-            lambda _game_dir: InstallResult(ok=False, message="BepInEx 6 missing", dest_path=None),
+            lambda _game_dir, **_kwargs: InstallResult(ok=False, message="BepInEx 6 missing", dest_path=None),
         )
         win.bridge_install_plugin_btn.click()
         assert len(warn_calls) == 1
         assert "BepInEx 6 missing" in warn_calls[0][1]
+
+        # Test auto-install BepInEx=True when user answers Yes to QMessageBox.question
+        auto_flags: list[bool] = []
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.question",
+            lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.install_bridge_plugin",
+            lambda game_dir, *, auto_install_bepinex=False, **_kwargs: (
+                auto_flags.append(auto_install_bepinex)
+                or InstallResult(ok=True, message="Auto-installed BepInEx + Bridge", dest_path=game_dir)
+            ),
+        )
+        win.bridge_install_plugin_btn.click()
+        assert auto_flags == [True]
+        assert win.bridge_uninstall_plugin_btn.isEnabled() is True
     finally:
         win.close()
         app.processEvents()

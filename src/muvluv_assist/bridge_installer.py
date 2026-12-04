@@ -9,9 +9,22 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
 
 GAME_EXE_NAME = "muv_luv_girlsgardenx_cl.exe"
 BRIDGE_DLL_NAME = "MuvLuvBridge.dll"
+BEPINEX_IL2CPP_VERSION = "6.0.0-be.793"
+BEPINEX_IL2CPP_URL = (
+    "https://builds.bepinex.dev/projects/bepinex_be/793/"
+    "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.793%2Bdbc82f0.zip"
+)
+BEPINEX_ZIP_NAMES = (
+    "BepInEx-Unity.IL2CPP-win-x64.zip",
+    "BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.793+dbc82f0.zip",
+)
 
 _BRIDGE_REL_RELEASE = Path("bridge_plugin") / "bin" / "Release" / "net6.0" / BRIDGE_DLL_NAME
 _BRIDGE_REL_DEBUG = Path("bridge_plugin") / "bin" / "Debug" / "net6.0" / BRIDGE_DLL_NAME
@@ -243,7 +256,107 @@ def inspect_bepinex_status(game_dir: Path) -> BepInExStatus:
     )
 
 
-def install_bridge_plugin(game_dir: Path, source_dll: Path | None = None) -> InstallResult:
+def find_bundled_bepinex_zip(search_roots: list[Path] | None = None) -> Path | None:
+    """Locate a bundled BepInEx 6 Unity.IL2CPP x64 zip archive, if shipped locally."""
+    roots: list[Path] = []
+    if search_roots is not None:
+        roots.extend(Path(r) for r in search_roots)
+    else:
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                roots.append(Path(meipass))
+            roots.append(Path(sys.executable).resolve().parent)
+        try:
+            roots.append(Path(__file__).resolve().parents[2])
+        except IndexError:
+            pass
+        roots.append(Path.cwd())
+
+    seen: set[Path] = set()
+    for root in roots:
+        resolved = root.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        for name in BEPINEX_ZIP_NAMES:
+            candidate = resolved / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _safe_extract_zip(archive_path: Path, dest_dir: Path) -> None:
+    """Extract zip members into ``dest_dir``, rejecting path-traversal entries."""
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for member in zf.infolist():
+            target = (dest_resolved / member.filename).resolve()
+            if dest_resolved != target and dest_resolved not in target.parents:
+                raise ValueError(f"Unsafe zip entry outside target directory: {member.filename}")
+        zf.extractall(dest_resolved)
+
+
+def install_bepinex(
+    game_dir: Path,
+    archive_path: Path | None = None,
+    download_url: str = BEPINEX_IL2CPP_URL,
+    timeout_sec: float = 60.0,
+) -> InstallResult:
+    """Install BepInEx 6 (Unity.IL2CPP x64) into ``game_dir`` from a local zip or official URL."""
+    game_path = Path(game_dir)
+    if not game_path.is_dir():
+        return InstallResult(
+            ok=False,
+            message=f"Selected game directory does not exist: {game_path}",
+            dest_path=None,
+        )
+
+    local_zip = Path(archive_path) if archive_path is not None else find_bundled_bepinex_zip()
+    tmp_zip: Path | None = None
+    try:
+        if local_zip is not None and local_zip.is_file():
+            zip_to_extract = local_zip
+        else:
+            req = urllib.request.Request(
+                download_url,
+                headers={"User-Agent": "MuvLuvAssist-BridgeInstaller"},
+            )
+            fd, tmp_name = tempfile.mkstemp(prefix="bepinex6_", suffix=".zip")
+            os.close(fd)
+            tmp_zip = Path(tmp_name)
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp, tmp_zip.open("wb") as out:
+                shutil.copyfileobj(resp, out)
+            zip_to_extract = tmp_zip
+
+        _safe_extract_zip(zip_to_extract, game_path)
+    except (urllib.error.URLError, OSError, zipfile.BadZipFile, ValueError) as exc:
+        return InstallResult(
+            ok=False,
+            message=f"Failed to install BepInEx 6 ({BEPINEX_IL2CPP_VERSION}) into {game_path}: {exc}",
+            dest_path=None,
+        )
+    finally:
+        if tmp_zip is not None:
+            try:
+                tmp_zip.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return InstallResult(
+        ok=True,
+        message=f"Installed BepInEx 6 ({BEPINEX_IL2CPP_VERSION}) into {game_path}.",
+        dest_path=game_path / "BepInEx",
+    )
+
+
+def install_bridge_plugin(
+    game_dir: Path,
+    source_dll: Path | None = None,
+    *,
+    auto_install_bepinex: bool = False,
+    bepinex_zip: Path | None = None,
+) -> InstallResult:
     """Install or update ``MuvLuvBridge.dll`` into ``<game_dir>/BepInEx/plugins``."""
     game_path = Path(game_dir)
     status = inspect_bepinex_status(game_path)
@@ -266,15 +379,23 @@ def install_bridge_plugin(game_dir: Path, source_dll: Path | None = None) -> Ins
             dest_path=None,
         )
 
+    bepinex_installed_now = False
     if not status.bepinex_installed:
-        return InstallResult(
-            ok=False,
-            message=(
-                f"BepInEx 6 (Unity.IL2CPP x64) was not detected in {game_path}. "
-                "Please install BepInEx 6 (Unity.IL2CPP x64) into the game folder first, then try again."
-            ),
-            dest_path=None,
-        )
+        if auto_install_bepinex:
+            bep_res = install_bepinex(game_path, archive_path=bepinex_zip)
+            if not bep_res.ok:
+                return bep_res
+            bepinex_installed_now = True
+            status = inspect_bepinex_status(game_path)
+        else:
+            return InstallResult(
+                ok=False,
+                message=(
+                    f"BepInEx 6 (Unity.IL2CPP x64) was not detected in {game_path}. "
+                    "Please install BepInEx 6 (Unity.IL2CPP x64) into the game folder first, then try again."
+                ),
+                dest_path=None,
+            )
 
     dest_path = status.plugins_dir / BRIDGE_DLL_NAME
     try:
@@ -287,11 +408,60 @@ def install_bridge_plugin(game_dir: Path, source_dll: Path | None = None) -> Ins
             dest_path=None,
         )
 
+    prefix = f"Installed BepInEx 6 ({BEPINEX_IL2CPP_VERSION}) and " if bepinex_installed_now else "Installed "
     return InstallResult(
         ok=True,
         message=(
-            f"Installed {BRIDGE_DLL_NAME} to {dest_path}.\n"
+            f"{prefix}{BRIDGE_DLL_NAME} to {dest_path}.\n"
             "Please restart Muv-Luv Girls Garden X for the bridge plugin to take effect."
         ),
         dest_path=dest_path,
+    )
+
+
+def uninstall_bridge_plugin(game_dir: Path, *, remove_bepinex: bool = False) -> InstallResult:
+    """Remove ``MuvLuvBridge.dll`` (and optionally BepInEx 6 Doorstop files) from ``game_dir``."""
+    game_path = Path(game_dir)
+    if not game_path.is_dir():
+        return InstallResult(
+            ok=False,
+            message=f"Selected game directory does not exist: {game_path}",
+            dest_path=None,
+        )
+
+    removed: list[str] = []
+    try:
+        plugin_path = game_path / "BepInEx" / "plugins" / BRIDGE_DLL_NAME
+        if plugin_path.is_file():
+            plugin_path.unlink()
+            removed.append(BRIDGE_DLL_NAME)
+
+        if remove_bepinex:
+            for fname in ("winhttp.dll", "doorstop_config.ini", ".doorstop_version"):
+                fpath = game_path / fname
+                if fpath.is_file():
+                    fpath.unlink()
+                    removed.append(fname)
+            bep_dir = game_path / "BepInEx"
+            if bep_dir.is_dir():
+                shutil.rmtree(bep_dir)
+                removed.append("BepInEx/")
+    except OSError as exc:
+        return InstallResult(
+            ok=False,
+            message=f"Failed to uninstall bridge files from {game_path}: {exc}",
+            dest_path=None,
+        )
+
+    if not removed:
+        return InstallResult(
+            ok=True,
+            message=f"No bridge plugin files were found in {game_path}.",
+            dest_path=None,
+        )
+
+    return InstallResult(
+        ok=True,
+        message=f"Removed {', '.join(removed)} from {game_path}.",
+        dest_path=game_path,
     )

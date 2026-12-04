@@ -47,7 +47,12 @@ from PySide6.QtWidgets import (
 
 from muvluv_assist import __version__
 from muvluv_assist.activities.runner import ExtracurricularRunner
-from muvluv_assist.bridge_installer import detect_game_dir, install_bridge_plugin
+from muvluv_assist.bridge_installer import (
+    detect_game_dir,
+    inspect_bepinex_status,
+    install_bridge_plugin,
+    uninstall_bridge_plugin,
+)
 from muvluv_assist.config import (
     VALID_EXERCISE_DIFFICULTIES,
     AppConfig,
@@ -1630,10 +1635,17 @@ class MainWindow(QMainWindow):
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
+        plugin_row = QHBoxLayout()
         self.bridge_install_plugin_btn = QPushButton("Install / Update Bridge Plugin...", battle_box)
         self.bridge_install_plugin_btn.setObjectName("ActionSecondary")
         self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
-        battle_layout.addWidget(self.bridge_install_plugin_btn)
+        plugin_row.addWidget(self.bridge_install_plugin_btn)
+
+        self.bridge_uninstall_plugin_btn = QPushButton("Uninstall Bridge...", battle_box)
+        self.bridge_uninstall_plugin_btn.setObjectName("ActionSecondary")
+        self.bridge_uninstall_plugin_btn.clicked.connect(self._uninstall_bridge_plugin_clicked)
+        plugin_row.addWidget(self.bridge_uninstall_plugin_btn)
+        battle_layout.addLayout(plugin_row)
 
         layout.addWidget(battle_box)
         self._update_bridge_options_enabled()
@@ -1652,6 +1664,7 @@ class MainWindow(QMainWindow):
         ):
             widget.setEnabled(is_bridge)
         self.bridge_install_plugin_btn.setEnabled(True)
+        self.bridge_uninstall_plugin_btn.setEnabled(True)
 
     def _build_team_solver_page(self) -> QScrollArea:
         from muvluv_assist.data.master_db import load_master_db
@@ -2594,13 +2607,71 @@ class MainWindow(QMainWindow):
         )
         if not chosen_dir:
             return
-        result = install_bridge_plugin(Path(chosen_dir))
+        chosen_path = Path(chosen_dir)
+        auto_bepinex = False
+        if chosen_path.is_dir():
+            status = inspect_bepinex_status(chosen_path)
+            if not status.bepinex_installed:
+                reply = QMessageBox.question(
+                    self,
+                    "Install BepInEx 6 (Unity.IL2CPP x64)?",
+                    (
+                        f"BepInEx 6 (Unity.IL2CPP x64) was not detected in:\n{chosen_path}\n\n"
+                        "Would you like MuvLuvAssist to automatically download and install "
+                        "BepInEx 6 alongside MuvLuvBridge.dll?"
+                    ),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                auto_bepinex = reply == QMessageBox.StandardButton.Yes
+
+        if auto_bepinex:
+            result = install_bridge_plugin(chosen_path, auto_install_bepinex=True)
+        else:
+            result = install_bridge_plugin(chosen_path)
         if result.ok:
             self.append_log(f"[INFO] {result.message}")
             QMessageBox.information(self, "Bridge Plugin Installed", result.message)
         else:
             self.append_log(f"[WARN] {result.message}")
             QMessageBox.warning(self, "Bridge Plugin Install Failed", result.message)
+
+    def _uninstall_bridge_plugin_clicked(self) -> None:
+        detected = detect_game_dir()
+        start_dir = str(detected) if detected is not None else ""
+        chosen_dir = QFileDialog.getExistingDirectory(
+            self,
+            "Select Muv-Luv Girls Garden X Game Folder to Uninstall Bridge",
+            start_dir,
+        )
+        if not chosen_dir:
+            return
+        chosen_path = Path(chosen_dir)
+        reply = QMessageBox.question(
+            self,
+            "Remove BepInEx 6 Too?",
+            (
+                "Remove only MuvLuvBridge.dll, or also remove BepInEx 6 (winhttp.dll & BepInEx/)?\n\n"
+                "Yes = Remove BepInEx 6 + MuvLuvBridge.dll\n"
+                "No = Remove MuvLuvBridge.dll only"
+            ),
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Cancel:
+            return
+        result = uninstall_bridge_plugin(
+            chosen_path,
+            remove_bepinex=(reply == QMessageBox.StandardButton.Yes),
+        )
+        if result.ok:
+            self.append_log(f"[INFO] {result.message}")
+            QMessageBox.information(self, "Bridge Plugin Uninstalled", result.message)
+        else:
+            self.append_log(f"[WARN] {result.message}")
+            QMessageBox.warning(self, "Bridge Plugin Uninstall Failed", result.message)
 
     def save_current_config(self) -> None:
         try:
