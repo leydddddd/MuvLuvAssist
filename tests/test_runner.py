@@ -1794,3 +1794,78 @@ def test_ui_graph_reward_modal_over_lobby_and_arrow_directions(
         assert "[OCR/UI] Start Area 020 != target 019 -> clicking <" in status_text
     finally:
         logger.close()
+
+
+def test_party_setup_with_explore_clicks_explore_instead_of_quest_hub_loop(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    font_lg = ImageFont.load_default(size=36)
+    font_sm = ImageFont.load_default(size=28)
+    party_img = Image.new("RGB", CANONICAL_SIZE, (24, 42, 82))
+    draw = ImageDraw.Draw(party_img)
+    draw.rectangle((180, 180, 1740, 760), fill=(215, 225, 240), outline=(90, 140, 200), width=4)
+    draw.rectangle((240, 240, 620, 700), fill=(48, 72, 118))
+    # Simulate top-left badge OCR reading only "Quest" while [Explore] button is visible.
+    draw.rectangle((130, 18, 460, 84), fill=(245, 248, 252))
+    draw.text((150, 32), "Quest", fill=(30, 40, 60), font=font_sm)
+    draw.rectangle((1540, 820, 1850, 975), fill=(245, 70, 145))
+    draw.text((1660, 912), "Explore", fill=(255, 255, 255), font=font_lg)
+
+    inp = RecordingInput()
+    logger = AssistLogger(tmp_path / "party_setup_explore")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            FakeWindowController([party_img]),
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Quest Prep -> Explore"
+        assert inp.clicks[0][1] == PREP_EXPLORE_PT
+        status_text = (tmp_path / "party_setup_explore" / "status.log").read_text(encoding="utf-8")
+        assert "Quest hub -> clicking MAZE DIVE" not in status_text
+    finally:
+        logger.close()
+
+    # Also verify Direct Bridge UI graph overrides OUTSIDE_MAZE -> QUEST_PREP when Explore is present.
+    class _UiExploreInput(RecordingInput):
+        def get_state(self):
+            return {"ok": True, "in_battle": False, "maze": {"area": 20, "ore": 0}}
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "active_screen": "PartySetup",
+                "buttons": [
+                    {"name": "ExploreButton", "path": "Footer/ExploreButton", "text": "Explore", "x": 1730, "y": 940, "interactable": True},
+                ],
+            }
+
+    quest_only_img = Image.new("RGB", CANONICAL_SIZE, (24, 42, 82))
+    q_draw = ImageDraw.Draw(quest_only_img)
+    q_draw.rectangle((180, 180, 1740, 760), fill=(215, 225, 240), outline=(90, 140, 200), width=4)
+    q_draw.rectangle((240, 240, 620, 700), fill=(48, 72, 118))
+    q_draw.rectangle((130, 18, 460, 84), fill=(245, 248, 252))
+    q_draw.text((150, 32), "Quest", fill=(30, 40, 60), font=font_sm)
+
+    ui_inp = _UiExploreInput()
+    logger_ui = AssistLogger(tmp_path / "party_setup_ui_override")
+    try:
+        runner_ui = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            FakeWindowController([quest_only_img]),
+            ui_inp,
+            ocr_engine,
+            logger_ui,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res_ui = runner_ui.step_once()
+        assert res_ui == "Quest Prep -> Explore"
+        assert ui_inp.clicks[0][1] == (1730, 940)
+    finally:
+        logger_ui.close()

@@ -1014,6 +1014,18 @@ class MazeRunner:
                         header_text="UI Modal",
                     )
                 elif (
+                    obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE, ScreenState.LOBBY)
+                    and self._tick_ui_match.state == ScreenState.QUEST_PREP
+                    and "explore" in self._tick_ui_match.buttons
+                ):
+                    obs = ScreenObservation(
+                        state=ScreenState.QUEST_PREP,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text="UI Graph",
+                    )
+                elif (
                     obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
                     and self._tick_ui_match.state in _NON_MAZE_BACKOUT_STATES
                 ):

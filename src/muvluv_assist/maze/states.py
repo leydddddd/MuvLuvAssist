@@ -19,6 +19,7 @@ from muvluv_assist.vision.matcher import (
 )
 from muvluv_assist.vision.ocr import OcrEngine, parse_int, parse_ratio
 from muvluv_assist.vision.roi import (
+    BOTTOM_RIGHT_CTA_BOX,
     EVENT_CHOICE_BOXES,
     HEADER_TITLE_BOX,
     ORE_PILL_BOX,
@@ -136,6 +137,18 @@ def _parse_search_area(prog_text: str) -> int | None:
     return parse_int(stripped_ratio)
 
 
+def _has_explore_cta(
+    bgr: np.ndarray,
+    read_text_cached: Callable[[Box], str],
+) -> bool:
+    """Return True when the bottom-right CTA displays `Explore` (Maze Party Setup)."""
+    if "explore" in read_text_cached(SIM_READY_BTN_BOX).lower():
+        return True
+    if has_pink_cta_bottom_right(bgr):
+        return "explore" in read_text_cached(BOTTOM_RIGHT_CTA_BOX).lower()
+    return False
+
+
 def _classify_victory_banner(
     bgr: np.ndarray,
     read_text_cached: Callable[[Box], str],
@@ -229,6 +242,7 @@ def classify_screen(
 
     badge = read_text_cached(TOP_LEFT_BADGE_BOX)
     badge_lower = badge.lower()
+    badge_tokens = set(re.findall(r"[a-z]+", badge_lower))
     if "select helper" in badge_lower:
         return ScreenObservation(state=ScreenState.SELECT_HELPER, header_text=badge)
     if "tune-up" in badge_lower or "tune up" in badge_lower:
@@ -246,9 +260,14 @@ def classify_screen(
                 header_text=badge,
             )
         return ScreenObservation(state=ScreenState.SIM_HUB, header_text=badge)
-    if "quest preparation" in badge_lower:
+    if (
+        "quest preparation" in badge_lower
+        or ("quest" in badge_tokens and ("prep" in badge_lower or "party" in badge_lower))
+    ):
         return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
     if "maze dive" in badge_lower:
+        if has_pink_cta_bottom_right(bgr) and _has_explore_cta(bgr, read_text_cached):
+            return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
         return ScreenObservation(
             state=ScreenState.LOBBY,
             area=read_int_cached(START_AREA_DIGITS_BOX),
@@ -258,7 +277,12 @@ def classify_screen(
         return ScreenObservation(state=ScreenState.EXTRACURRICULAR, header_text=badge)
     if "tactical exercises" in badge_lower or "exercises" in badge_lower:
         return ScreenObservation(state=ScreenState.EXERCISES, header_text=badge)
-    if set(re.findall(r"[a-z]+", badge_lower)) & _OUTSIDE_BADGES:
+    if badge_tokens & _OUTSIDE_BADGES:
+        # Never classify Maze Party Setup (`Explore` CTA visible) as Quest Hub / OUTSIDE_MAZE.
+        if ("quest" in badge_tokens or has_pink_cta_bottom_right(bgr)) and _has_explore_cta(
+            bgr, read_text_cached
+        ):
+            return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
         return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text=badge)
 
     for title, cave_state in (
@@ -355,5 +379,8 @@ def classify_screen(
     level_up_text = read_text_cached(_LEVEL_UP_BOX)
     if "LEVELUP" in level_up_text.replace(" ", "").upper():
         return ScreenObservation(state=ScreenState.PROMO_POPUP, header_text="LEVEL UP")
+
+    if has_pink_cta_bottom_right(bgr) and _has_explore_cta(bgr, read_text_cached):
+        return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge or "Explore")
 
     return ScreenObservation(state=ScreenState.UNKNOWN, header_text=header or badge)

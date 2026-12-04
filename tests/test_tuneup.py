@@ -1290,3 +1290,131 @@ def test_type_gear_white_use_with_unreadable_single_digit_cost_is_action(tmp_pat
         assert cards[0].cost is None
     finally:
         logger.close()
+
+
+def test_multiplier_normalization_and_early_bailout_when_max_unavailable(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from muvluv_assist.maze.tuneup import _normalize_multiplier
+
+    assert _normalize_multiplier("Max") == "Max"
+    assert _normalize_multiplier("MAX") == "Max"
+    assert _normalize_multiplier("×Max") == "Max"
+    assert _normalize_multiplier("xMax") == "Max"
+
+    # 1. Stuck on x1 across clicks bails out in 2 clicks instead of 6.
+    logger1 = AssistLogger(tmp_path / "stuck_x1")
+    try:
+        rec1 = RecordingInput()
+        spender1 = TuneUpSpender(TuneUpConfig(), ocr_engine, rec1, logger1, settle_sec=0.0)
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        monkeypatch.setattr(spender1, "read_multiplier", lambda _bgr: "x1")
+        assert not spender1.ensure_multiplier("Max", 10, CANONICAL_SIZE, lambda: dummy, max_cycles=6)
+        assert len(rec1.clicks) == 2
+    finally:
+        logger1.close()
+
+    # 2. Full cycle without Max (x1 -> x5 -> x10 -> x1) bails out in 3 clicks instead of 6.
+    logger2 = AssistLogger(tmp_path / "cycle_no_max")
+    try:
+        rec2 = RecordingInput()
+        spender2 = TuneUpSpender(TuneUpConfig(), ocr_engine, rec2, logger2, settle_sec=0.0)
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        order = ["x1", "x5", "x10"]
+        idx = {"val": 0}
+        rec2.on_click = lambda _xy: idx.__setitem__("val", (idx["val"] + 1) % len(order))
+        monkeypatch.setattr(spender2, "read_multiplier", lambda _bgr: order[idx["val"]])
+        assert not spender2.ensure_multiplier("Max", 11, CANONICAL_SIZE, lambda: dummy, max_cycles=6)
+        assert len(rec2.clicks) == 3
+    finally:
+        logger2.close()
+
+    # 3. In run_spend_session (spend_mode='maximal', step_down_to_x1=True), when Max is stuck on x1
+    #    on Mining and Type Gear, Max is only attempted ONCE per tab (never repeated across rules or sweep subtabs).
+    logger3 = AssistLogger(tmp_path / "session_max_unavailable")
+    try:
+        cfg = TuneUpConfig(
+            spend_mode="maximal",
+            step_down_to_x1=True,
+            sweep_type_gear_fallback=True,
+            use_tracker=False,
+            priority_queue=[
+                TuneUpRule(tab="Daily", sub_tab="Skill Report I", item="Aggressive Skill Report I"),
+                TuneUpRule(tab="Mining", item="Mining Rate (Training Report)"),
+                TuneUpRule(tab="Mining", item="Mining Rate (Technical Report)"),
+                TuneUpRule(tab="Mining", item="Mining Rate (Funds)"),
+            ],
+        )
+        rec3 = RecordingInput()
+        spender3 = TuneUpSpender(cfg, ocr_engine, rec3, logger3, settle_sec=0.0)
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        state = {"ore": 302, "tab": "Daily", "sub": "Physical"}
+        btn_funds = (906, 326)
+        btn_gear = (1641, 326)
+
+        def on_click3(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_TAB_PTS["Mining"]:
+                state["tab"] = "Mining"
+            elif xy == TUNEUP_TAB_PTS["Type Gear"]:
+                state["tab"] = "Type Gear"
+            elif xy == btn_funds and state["tab"] == "Mining" and state["ore"] >= 302:
+                state["ore"] -= 200
+            elif xy == btn_gear and state["tab"] == "Type Gear" and state["ore"] >= 102:
+                state["ore"] = 0
+
+        rec3.on_click = on_click3
+        monkeypatch.setattr(spender3, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender3, "read_multiplier", lambda _bgr: "x1")
+        monkeypatch.setattr(
+            spender3,
+            "read_daily_limit",
+            lambda _bgr: (0, 10) if state["tab"] == "Daily" else None,
+        )
+        monkeypatch.setattr(
+            spender3,
+            "_navigate_tab",
+            lambda target, frame, assumed, hwnd, csize, cap: (
+                (rec3.click_client(hwnd, TUNEUP_TAB_PTS[target], csize) or True)
+                and (frame, target, True)
+            ),
+        )
+        monkeypatch.setattr(
+            spender3,
+            "_navigate_subtab",
+            lambda sub_tab, frame, assumed, hwnd, csize, cap: (frame, sub_tab),
+        )
+
+        def fake_inspect3(_bgr: np.ndarray) -> list[TuneUpCard]:
+            if state["tab"] == "Mining":
+                return [
+                    TuneUpCard("Mining Rate (Training Report)", "Lv20/20", "lvmax", (1641, 326), None),
+                    TuneUpCard("Mining Rate (Technical Report)", "Lv20/20", "lvmax", (906, 512), None),
+                    TuneUpCard(
+                        "Mining Rate (Funds)",
+                        "Lv10/20",
+                        "action" if state["ore"] >= 200 else "not_enough",
+                        btn_funds,
+                        200 if state["ore"] >= 200 else None,
+                    ),
+                ]
+            return [
+                TuneUpCard(
+                    "Phys. Type Sensor",
+                    "Lv10/30",
+                    "action" if state["ore"] >= 102 else "not_enough",
+                    btn_gear,
+                    102 if state["ore"] >= 102 else None,
+                )
+            ]
+
+        monkeypatch.setattr(spender3, "inspect_cards", fake_inspect3)
+        rem = spender3.run_spend_session(12, CANONICAL_SIZE, lambda: dummy)
+        assert rem == 0
+        clicked = [xy for _, xy, _ in rec3.clicks]
+        # Only 2 cycle clicks on Mining (first rule) + 2 cycle clicks on Type Gear = 4 total
+        assert clicked.count(TUNEUP_MULT_CYCLE_PT) == 4
+        assert btn_funds in clicked
+        assert btn_gear in clicked
+        assert clicked[-1] == TUNEUP_DONE_PT
+    finally:
+        logger3.close()

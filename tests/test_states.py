@@ -526,3 +526,37 @@ def test_ui_graph_stacked_reward_modal_close_does_not_map_to_volunteer_or_idle_c
     assert match_v.state == ScreenState.PROMO_POPUP
     assert match_v.buttons["popup_close"] == (960, 915)
     assert "volunteer_close" not in match_v.buttons
+
+
+def test_party_setup_with_explore_cta_not_misclassified_as_quest_hub(
+    ocr_engine: OcrEngine,
+):
+    font_lg = ImageFont.load_default(size=36)
+    font_sm = ImageFont.load_default(size=28)
+
+    def _make_screen(badge_text: str, *, with_explore: bool) -> np.ndarray:
+        img = Image.new("RGB", (1920, 1013), (24, 42, 82))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((180, 180, 1740, 760), fill=(215, 225, 240), outline=(90, 140, 200), width=4)
+        draw.rectangle((240, 240, 620, 700), fill=(48, 72, 118))
+        if badge_text:
+            draw.rectangle((130, 18, 460, 84), fill=(245, 248, 252))
+            draw.text((150, 32), badge_text, fill=(30, 40, 60), font=font_sm)
+        if with_explore:
+            draw.rectangle((1540, 820, 1850, 975), fill=(245, 70, 145))
+            draw.text((1660, 912), "Explore", fill=(255, 255, 255), font=font_lg)
+        else:
+            draw.rectangle((1540, 820, 1850, 975), fill=(240, 244, 250))
+            draw.text((1630, 912), "Recruit Shop", fill=(35, 45, 60), font=font_sm)
+        return pil_to_bgr(img)
+
+    # Even if badge is truncated/noisy ("Quest", "Quest Preparat", "Quest Party", "Maze Dive", or ""),
+    # visible Explore CTA must always classify as QUEST_PREP rather than OUTSIDE_MAZE/LOBBY.
+    for badge in ("Quest Preparation", "Quest Preparat", "Quest Party", "Quest", "Maze Dive", ""):
+        obs = classify_screen(_make_screen(badge, with_explore=True), ocr_engine)
+        assert obs.state == ScreenState.QUEST_PREP, f"badge={badge!r} got {obs}"
+
+    # Actual Quest Hub (badge="Quest", no Explore CTA) still classifies as OUTSIDE_MAZE.
+    quest_hub_obs = classify_screen(_make_screen("Quest", with_explore=False), ocr_engine)
+    assert quest_hub_obs.state == ScreenState.OUTSIDE_MAZE
+    assert "quest" in quest_hub_obs.header_text.lower()

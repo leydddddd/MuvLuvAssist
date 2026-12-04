@@ -39,7 +39,9 @@ _SUBTAB_HALF_W = 105
 _SUBTAB_HALF_H = 28
 _TOAST_LEFT_MARGIN_BOX = Box(210, 460, 325, 540)
 
-_MULT_TOKEN_RE = re.compile(r"(?:[xX\u00d7\u2715]\s*\d+|\bmax\b)", re.IGNORECASE)
+_MULT_TOKEN_RE = re.compile(
+    r"(?:[xX\u00d7\u2715]\s*(?:\d+|max\b)|\bmax\b)", re.IGNORECASE
+)
 
 _TAB_ALIASES: dict[str, str] = {
     "daily": "Daily",
@@ -90,7 +92,7 @@ def _normalize_multiplier(raw: str) -> str:
         return "x" + token[1:]
     if re.fullmatch(r"\d+", token):
         return "x" + token
-    if token.lower() == "max":
+    if token.lower() in ("max", "xmax"):
         return "Max"
     return token
 
@@ -402,6 +404,11 @@ class TuneUpSpender:
         if _multiplier_matches(current, target_label):
             return True
 
+        initial_norm = _normalize_multiplier(current).lower()
+        prev_norm = initial_norm
+        seen_distinct: set[str] = {initial_norm} if initial_norm else set()
+        unchanged_streak = 0
+
         for cycle in range(max_cycles):
             self.logger.debug(
                 f"[Tune-up] Multiplier {current or '?'} != {target_label}; "
@@ -415,6 +422,27 @@ class TuneUpSpender:
             current = self.read_multiplier(frame)
             if _multiplier_matches(current, target_label):
                 return True
+
+            cur_norm = _normalize_multiplier(current).lower()
+            if cur_norm:
+                if cur_norm == prev_norm:
+                    unchanged_streak += 1
+                    if unchanged_streak >= 2:
+                        self.logger.status(
+                            f"[Tune-up] Multiplier stayed at '{current}' after "
+                            f"{cycle + 1} cycle(s); cannot match '{target_label}'"
+                        )
+                        return False
+                else:
+                    unchanged_streak = 0
+                    if initial_norm and cur_norm == initial_norm and len(seen_distinct) >= 2:
+                        self.logger.status(
+                            f"[Tune-up] Multiplier cycled back to '{current}' "
+                            f"without matching '{target_label}'"
+                        )
+                        return False
+                seen_distinct.add(cur_norm)
+            prev_norm = cur_norm
 
         self.logger.status(
             f"[Tune-up] Could not match Multiplier '{target_label}' after "
@@ -539,6 +567,43 @@ class TuneUpSpender:
         updated_frame = self._last_capture if self._last_capture is not None else frame
         return (ok, updated_frame)
 
+    def _prepare_rule_multiplier(
+        self,
+        canonical_tab: str,
+        effective_mode: str,
+        frame: np.ndarray,
+        hwnd: int,
+        client_size: tuple[int, int],
+        capture_fn: Callable[[], np.ndarray | None],
+        unavailable_mult_tabs: set[tuple[str, str]],
+    ) -> tuple[bool, np.ndarray | None, str]:
+        """Resolve multiplier for a rule, skipping already-known unreachable multipliers on the tab."""
+        target_mult = self._mode_to_label(effective_mode)
+        mult_key = (canonical_tab, _normalize_multiplier(target_mult).lower())
+        if mult_key in unavailable_mult_tabs:
+            mult_ok = False
+        else:
+            mult_ok, frame = self._ensure_rule_multiplier(
+                target_mult, frame, hwnd, client_size, capture_fn
+            )
+            if frame is None:
+                return (False, None, target_mult)
+            if not mult_ok:
+                unavailable_mult_tabs.add(mult_key)
+
+        if not mult_ok:
+            if effective_mode != "single" and self.cfg.step_down_to_x1:
+                mult_ok, frame = self._ensure_rule_multiplier(
+                    "x1", frame, hwnd, client_size, capture_fn
+                )
+                if frame is None:
+                    return (False, None, "x1")
+                if mult_ok:
+                    return (True, frame, "x1")
+            return (False, frame, target_mult)
+
+        return (True, frame, target_mult)
+
     def _finish_with_done(
         self,
         ore: int | None,
@@ -581,7 +646,13 @@ class TuneUpSpender:
                         if str(k) in self.tracker.items and isinstance(lv, int):
                             self.tracker.items[str(k)]["level"] = lv
 
-        ore = self.read_ore(frame, live_state=live_state)
+        if (
+            live_state is None
+            or getattr(self.read_ore, "__func__", None) is not TuneUpSpender.read_ore
+        ):
+            ore = self.read_ore(frame)
+        else:
+            ore = self.read_ore(frame, live_state=live_state)
         if not self.cfg.enabled:
             return self._finish_with_done(
                 ore,
@@ -622,6 +693,7 @@ class TuneUpSpender:
         assumed_subtab: str | None = None
         daily_exhausted = False
         session_lvmax: set[tuple[str, str, str]] = set()
+        unavailable_mult_tabs: set[tuple[str, str]] = set()
 
         for rule in self.cfg.priority_queue:
             if ore <= 0:
@@ -692,21 +764,19 @@ class TuneUpSpender:
                     return -1
 
             effective_mode = rule.spend_mode if rule.spend_mode is not None else self.cfg.spend_mode
-            target_mult = self._mode_to_label(effective_mode)
-            mult_ok, frame = self._ensure_rule_multiplier(
-                target_mult, frame, hwnd, client_size, capture_fn
+            mult_ok, frame, target_mult = self._prepare_rule_multiplier(
+                canonical_tab,
+                effective_mode,
+                frame,
+                hwnd,
+                client_size,
+                capture_fn,
+                unavailable_mult_tabs,
             )
             if frame is None:
                 return -1
             if not mult_ok:
-                if effective_mode != "single" and self.cfg.step_down_to_x1:
-                    mult_ok, frame = self._ensure_rule_multiplier(
-                        "x1", frame, hwnd, client_size, capture_fn
-                    )
-                    if frame is None:
-                        return -1
-                if not mult_ok:
-                    continue
+                continue
 
             ore = self._spend_rule_loop(
                 rule=rule,
@@ -741,6 +811,7 @@ class TuneUpSpender:
                 client_size=client_size,
                 capture_fn=capture_fn,
                 session_lvmax=session_lvmax,
+                unavailable_mult_tabs=unavailable_mult_tabs,
             )
             if ore < 0:
                 return -1
@@ -758,6 +829,7 @@ class TuneUpSpender:
         client_size: tuple[int, int],
         capture_fn: Callable[[], np.ndarray | None],
         session_lvmax: set[tuple[str, str, str]],
+        unavailable_mult_tabs: set[tuple[str, str]],
     ) -> int:
         """Fallback sweep across Type Gear sub-tabs so zero Ore is left unspent."""
         self.logger.status(
@@ -783,18 +855,19 @@ class TuneUpSpender:
             if frame is None:
                 return -1
 
-            target_mult = self._mode_to_label(self.cfg.spend_mode)
-            mult_ok, frame = self._ensure_rule_multiplier(
-                target_mult, frame, hwnd, client_size, capture_fn
+            mult_ok, frame, target_mult = self._prepare_rule_multiplier(
+                "Type Gear",
+                self.cfg.spend_mode,
+                frame,
+                hwnd,
+                client_size,
+                capture_fn,
+                unavailable_mult_tabs,
             )
             if frame is None:
                 return -1
-            if not mult_ok and self.cfg.step_down_to_x1:
-                _, frame = self._ensure_rule_multiplier(
-                    "x1", frame, hwnd, client_size, capture_fn
-                )
-                if frame is None:
-                    return -1
+            if not mult_ok:
+                continue
 
             cards = self.inspect_cards(frame)
             for card in cards:
