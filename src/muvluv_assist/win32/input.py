@@ -12,6 +12,8 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.win32.window import INPUT, CtypesWin32Api, InputApi
 
 DEFAULT_CANONICAL_SIZE: tuple[int, int] = (1920, 1013)
+MIN_TIME_SCALE: float = 1.0
+MAX_TIME_SCALE: float = 10.0
 
 
 def scale_client_point(
@@ -402,8 +404,8 @@ class DirectBridgeInputController:
             raise RuntimeError(f"Direct Bridge unreachable at {self.bridge_url}{path}: {exc}") from exc
 
     def apply_battle_config(self, bypass_skip_lock: bool, menu_time_scale: float) -> dict[str, Any]:
-        """Send `POST /battle/config` with `menu_time_scale` clamped to `[1.0, 2.0]`."""
-        clamped = max(1.0, min(2.0, float(menu_time_scale)))
+        """Send `POST /battle/config` with `menu_time_scale` clamped to `[1.0, 10.0]`."""
+        clamped = max(MIN_TIME_SCALE, min(MAX_TIME_SCALE, float(menu_time_scale)))
         return self._post_json(
             "/battle/config",
             {"bypass_skip_lock": bool(bypass_skip_lock), "menu_time_scale": clamped},

@@ -62,6 +62,8 @@ from muvluv_assist.paths import default_config_path, default_log_dir, find_resou
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import (
+    MAX_TIME_SCALE,
+    MIN_TIME_SCALE,
     DirectBridgeInputController,
     DryRunInputController,
     FgFlashInputController,
@@ -1598,11 +1600,17 @@ class MainWindow(QMainWindow):
         battle_layout.addWidget(self.bridge_bypass_skip_check)
 
         spd_row = QHBoxLayout()
-        spd_row.addWidget(QLabel("Speed Modifier (1.0x - 2.0x):", battle_box))
+        spd_row.addWidget(QLabel("Global Speed Modifier (1.0x - 10.0x):", battle_box))
         self.bridge_time_scale_spin = QDoubleSpinBox(battle_box)
-        self.bridge_time_scale_spin.setRange(1.0, 2.0)
+        self.bridge_time_scale_spin.setRange(MIN_TIME_SCALE, MAX_TIME_SCALE)
         self.bridge_time_scale_spin.setSingleStep(0.1)
-        self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(self.cfg.window.battle_time_scale))))
+        self.bridge_time_scale_spin.setToolTip(
+            "Global Unity Time.timeScale (1.0x–10.0x). 2x–4x is generally smooth; "
+            "5x–10x is experimental and may cause animation or transition stutter."
+        )
+        self.bridge_time_scale_spin.setValue(
+            max(MIN_TIME_SCALE, min(MAX_TIME_SCALE, float(self.cfg.window.battle_time_scale)))
+        )
         spd_row.addWidget(self.bridge_time_scale_spin)
         battle_layout.addLayout(spd_row)
 
@@ -2405,7 +2413,9 @@ class MainWindow(QMainWindow):
         exec_idx = self.execution_mode_combo.findData(cfg.window.execution_mode)
         self.execution_mode_combo.setCurrentIndex(max(0, exec_idx))
         self.bridge_bypass_skip_check.setChecked(bool(cfg.window.bypass_skip_lock))
-        self.bridge_time_scale_spin.setValue(max(1.0, min(2.0, float(cfg.window.battle_time_scale))))
+        self.bridge_time_scale_spin.setValue(
+            max(MIN_TIME_SCALE, min(MAX_TIME_SCALE, float(cfg.window.battle_time_scale)))
+        )
         self.bridge_min_interval_spin.setValue(max(0.0, float(cfg.window.min_battle_interval_sec)))
 
         tower_idx = self.sim_tower_combo.findData(cfg.simulation.tower)

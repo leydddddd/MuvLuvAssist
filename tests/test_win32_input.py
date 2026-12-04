@@ -494,11 +494,15 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     ctrl = DirectBridgeInputController(cooldown_sec=0.0)
-    ctrl.apply_battle_config(True, 5.0)
+    ctrl.apply_battle_config(True, 4.0)
+    ctrl.apply_battle_config(True, 15.0)
+    ctrl.apply_battle_config(False, 0.5)
     ctrl.toggle_noa_debugger()
 
-    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
-    assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 4.0})
+    assert calls[1] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 10.0})
+    assert calls[2] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": False, "menu_time_scale": 1.0})
+    assert calls[3] == ("http://127.0.0.1:8766/debug/toggle", {})
 
 
 def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
@@ -581,11 +585,15 @@ def test_direct_bridge_battle_config_clamps_and_toggles_debug(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     ctrl = DirectBridgeInputController(cooldown_sec=0.0)
-    ctrl.apply_battle_config(True, 5.0)
+    ctrl.apply_battle_config(True, 4.0)
+    ctrl.apply_battle_config(True, 15.0)
+    ctrl.apply_battle_config(False, 0.5)
     ctrl.toggle_noa_debugger()
 
-    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 2.0})
-    assert calls[1] == ("http://127.0.0.1:8766/debug/toggle", {})
+    assert calls[0] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 4.0})
+    assert calls[1] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": True, "menu_time_scale": 10.0})
+    assert calls[2] == ("http://127.0.0.1:8766/battle/config", {"bypass_skip_lock": False, "menu_time_scale": 1.0})
+    assert calls[3] == ("http://127.0.0.1:8766/debug/toggle", {})
 
 
 def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):

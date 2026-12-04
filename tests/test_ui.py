@@ -658,3 +658,39 @@ def test_format_main_status_handles_none_and_memory_db_not_ready():
     assert "Points: ?" in txt
     assert "aggressive:?" in txt
     assert "attempts=?/?" in txt
+
+
+def test_bridge_time_scale_spin_accepts_up_to_10x_and_clamps_out_of_range(tmp_path: Path):
+    app = _qt_app()
+    cfg = AppConfig()
+    cfg.window.battle_time_scale = 15.0
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.bridge_time_scale_spin.minimum() == 1.0
+        assert win.bridge_time_scale_spin.maximum() == 10.0
+        assert "1.0x–10.0x" in win.bridge_time_scale_spin.toolTip()
+        assert "5x–10x is experimental" in win.bridge_time_scale_spin.toolTip()
+        # Out-of-range initial config value (15.0) is clamped to 10.0
+        assert win.bridge_time_scale_spin.value() == 10.0
+
+        win.bridge_time_scale_spin.setValue(4.0)
+        assert win.to_config().window.battle_time_scale == 4.0
+
+        win.bridge_time_scale_spin.setValue(10.0)
+        assert win.to_config().window.battle_time_scale == 10.0
+
+        low_cfg = AppConfig()
+        low_cfg.window.battle_time_scale = 0.5
+        win.load_from_config(low_cfg)
+        assert win.bridge_time_scale_spin.value() == 1.0
+
+        high_cfg = AppConfig()
+        high_cfg.window.battle_time_scale = 12.5
+        win.load_from_config(high_cfg)
+        assert win.bridge_time_scale_spin.value() == 10.0
+    finally:
+        win.close()
+        app.processEvents()
