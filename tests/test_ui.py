@@ -694,3 +694,61 @@ def test_bridge_time_scale_spin_accepts_up_to_10x_and_clamps_out_of_range(tmp_pa
     finally:
         win.close()
         app.processEvents()
+
+
+def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Path, monkeypatch):
+    from muvluv_assist.bridge_installer import InstallResult
+
+    app = _qt_app()
+    cfg = AppConfig()
+    cfg.window.execution_mode = "semi_background"
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert hasattr(win, "bridge_install_plugin_btn")
+        assert win.bridge_install_plugin_btn.objectName() == "ActionSecondary"
+        # Button stays enabled even when execution_mode is not direct_bridge
+        assert win.bridge_install_plugin_btn.isEnabled() is True
+        assert win.bridge_bypass_skip_check.isEnabled() is False
+
+        info_calls: list[tuple[str, str]] = []
+        warn_calls: list[tuple[str, str]] = []
+        installed_dirs: list[Path] = []
+
+        monkeypatch.setattr("muvluv_assist.ui.app.detect_game_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QFileDialog.getExistingDirectory",
+            lambda *_args, **_kwargs: str(tmp_path),
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.information",
+            lambda _parent, title, text: info_calls.append((title, text)),
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.warning",
+            lambda _parent, title, text: warn_calls.append((title, text)),
+        )
+
+        def fake_install_ok(game_dir: Path) -> InstallResult:
+            installed_dirs.append(game_dir)
+            return InstallResult(ok=True, message="Installed OK", dest_path=game_dir / "BepInEx" / "plugins" / "MuvLuvBridge.dll")
+
+        monkeypatch.setattr("muvluv_assist.ui.app.install_bridge_plugin", fake_install_ok)
+        win.bridge_install_plugin_btn.click()
+        assert installed_dirs == [tmp_path]
+        assert len(info_calls) == 1
+        assert "Installed OK" in info_calls[0][1]
+        assert warn_calls == []
+
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.install_bridge_plugin",
+            lambda _game_dir: InstallResult(ok=False, message="BepInEx 6 missing", dest_path=None),
+        )
+        win.bridge_install_plugin_btn.click()
+        assert len(warn_calls) == 1
+        assert "BepInEx 6 missing" in warn_calls[0][1]
+    finally:
+        win.close()
+        app.processEvents()
