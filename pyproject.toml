@@ -32,6 +32,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "muvluv_assist.ui" = ["*.svg"]
+"muvluv_assist.data" = ["*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

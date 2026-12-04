@@ -7,6 +7,7 @@ from PyInstaller.utils.hooks import collect_all
 datas = [
     ("src/muvluv_assist/ui/check.svg", "muvluv_assist/ui"),
     ("src/muvluv_assist/ui/chevron_down.svg", "muvluv_assist/ui"),
+    ("src/muvluv_assist/data/master_schema.json", "muvluv_assist/data"),
     ("mascot.png", "."),
     ("scripts/setup_local_rdp.ps1", "scripts"),
 ]
