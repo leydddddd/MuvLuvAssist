@@ -231,7 +231,18 @@ _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
     "Artifact - CRT": "Physical",
 }
 
-_UI_DIR = Path(__file__).resolve().parent
+def _resolve_ui_dir() -> Path:
+    """Resolve the UI asset directory (works in both source and PyInstaller frozen builds)."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled = Path(meipass) / "muvluv_assist" / "ui"
+            if bundled.is_dir():
+                return bundled
+    return Path(__file__).resolve().parent
+
+
+_UI_DIR = _resolve_ui_dir()
 _CHEVRON_SVG = (_UI_DIR / "chevron_down.svg").as_posix()
 _CHEVRON_UP_SVG = (_UI_DIR / "chevron_up.svg").as_posix()
 _CHECK_SVG = (_UI_DIR / "check.svg").as_posix()
@@ -1862,6 +1873,11 @@ class MainWindow(QMainWindow):
         self.append_log(f"[INFO] Saved roster to {self._solver_roster_path}")
 
     def _sync_roster_from_game(self) -> None:
+        from muvluv_assist.solver.account_sync import (
+            format_account_summary,
+            parse_account_snapshot,
+            save_account_snapshot,
+        )
         from muvluv_assist.solver.roster import sync_roster_from_bridge
 
         ctrl = DirectBridgeInputController(
@@ -1869,28 +1885,34 @@ class MainWindow(QMainWindow):
             bridge_url=self.cfg.window.bridge_url,
             timeout_sec=self.cfg.window.bridge_timeout_sec,
         )
-        info = ctrl.get_roster_info() if hasattr(ctrl, "get_roster_info") else None
-        if info is None:
-            chars = ctrl.get_roster()
-            if chars is None:
-                QMessageBox.warning(
-                    self,
-                    "Sync Roster Failed",
-                    f"Direct Bridge is not reachable at {self.cfg.window.bridge_url}/roster.",
-                )
-                return
+        account_payload = ctrl.get_account_snapshot() if hasattr(ctrl, "get_account_snapshot") else None
+        snapshot = None
+        if isinstance(account_payload, dict) and account_payload.get("ok"):
+            snapshot = parse_account_snapshot(account_payload)
+            chars = snapshot.characters
         else:
-            chars = info.get("characters")
-            if not isinstance(chars, list) or len(chars) == 0:
-                msg = (
-                    f"Connected to Direct Bridge, but 0 units were returned "
-                    f"(memory_db_ready={info.get('memory_db_ready')}, "
-                    f"table_count={info.get('table_count')}, "
-                    f"debug={info.get('debug') or info.get('error')})."
-                )
-                self.append_log(f"[WARN] {msg}")
-                QMessageBox.information(self, "Sync Roster", msg)
-                return
+            info = ctrl.get_roster_info() if hasattr(ctrl, "get_roster_info") else None
+            if info is None:
+                chars = ctrl.get_roster()
+                if chars is None:
+                    QMessageBox.warning(
+                        self,
+                        "Sync Roster Failed",
+                        f"Direct Bridge is not reachable at {self.cfg.window.bridge_url}/account.",
+                    )
+                    return
+            else:
+                chars = info.get("characters")
+                if not isinstance(chars, list) or len(chars) == 0:
+                    msg = (
+                        f"Connected to Direct Bridge, but 0 units were returned "
+                        f"(memory_db_ready={info.get('memory_db_ready')}, "
+                        f"table_count={info.get('table_count')}, "
+                        f"debug={info.get('debug') or info.get('error')})."
+                    )
+                    self.append_log(f"[WARN] {msg}")
+                    QMessageBox.information(self, "Sync Roster", msg)
+                    return
 
         count = sync_roster_from_bridge(self._solver_roster, chars, self._solver_roster_path)
         for cid, _attr, _disp, _w, chk, lv_spin, rar_cb in self._solver_rows:
@@ -1900,7 +1922,14 @@ class MainWindow(QMainWindow):
                 lv_spin.setValue(e.level)
                 ridx = rar_cb.findData(e.rarity)
                 rar_cb.setCurrentIndex(max(0, ridx))
-        self.append_log(f"[INFO] Synced {count} owned units from MemoryDB")
+
+        if snapshot is not None:
+            snap_path = self._solver_roster_path.parent / "account_snapshot.json"
+            save_account_snapshot(snapshot, snap_path)
+            summary = format_account_summary(snapshot)
+            self.append_log(f"[INFO] Full account synced ({summary})")
+        else:
+            self.append_log(f"[INFO] Synced {count} owned units from MemoryDB")
 
     def _inspect_solver_stage(self) -> None:
         from muvluv_assist.solver.analyzer import analyze_simulation_stage

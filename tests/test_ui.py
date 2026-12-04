@@ -774,3 +774,20 @@ def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Pa
     finally:
         win.close()
         app.processEvents()
+
+
+def test_resolve_ui_dir_supports_pyinstaller_frozen_bundle(tmp_path: Path, monkeypatch):
+    import sys
+    from muvluv_assist.ui import app as ui_app
+
+    # Unfrozen: all 3 QSS SVGs exist in _UI_DIR
+    assert (ui_app._UI_DIR / "check.svg").is_file()
+    assert (ui_app._UI_DIR / "chevron_down.svg").is_file()
+    assert (ui_app._UI_DIR / "chevron_up.svg").is_file()
+
+    # Frozen: resolves sys._MEIPASS / "muvluv_assist" / "ui"
+    fake_ui = tmp_path / "muvluv_assist" / "ui"
+    fake_ui.mkdir(parents=True)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert ui_app._resolve_ui_dir() == fake_ui

@@ -446,6 +446,10 @@ class DirectBridgeInputController:
             return None
         return data["characters"]
 
+    def get_account_snapshot(self) -> dict[str, Any] | None:
+        """Fetch full live account snapshot via `GET /account`, returning `None` if unreachable."""
+        return self._get_json("/account")
+
 
 __all__ = [
     "DEFAULT_CANONICAL_SIZE",

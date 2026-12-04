@@ -14,6 +14,7 @@ dist/
 # Local-only RE dumps and personal runtime state
 re_dump/
 roster.yaml
+account_snapshot.json
 tuneup_state.json
 mockup-ui.pdf
 spike_background_test.ps1

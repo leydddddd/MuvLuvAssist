@@ -239,6 +239,15 @@ public class Plugin : BasePlugin
                 return;
             }
 
+            if (ctx.Request.HttpMethod == "GET" && path == "/account")
+            {
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("account", 0, 0, 0, tcs));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
             if (ctx.Request.HttpMethod == "GET" && path == "/state")
             {
                 var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -395,6 +404,11 @@ public class BridgeBehaviour : MonoBehaviour
                 else if (req.Kind == "roster")
                 {
                     var json = ReadRosterJson();
+                    req.Completion.TrySetResult(json);
+                }
+                else if (req.Kind == "account")
+                {
+                    var json = ReadAccountJson();
                     req.Completion.TrySetResult(json);
                 }
                 else if (req.Kind == "state")
@@ -579,6 +593,209 @@ public class BridgeBehaviour : MonoBehaviour
                 characters = list
             });
         }
+    }
+
+    private static string ReadAccountJson()
+    {
+        var db = Plugin.LiveMemoryDb;
+        if (db == null)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                ok = false,
+                memory_db_ready = false,
+                error = "MemoryDB instance not captured yet",
+                characters = Array.Empty<object>(),
+                character_skills = Array.Empty<object>(),
+                memories = Array.Empty<object>(),
+                modules = Array.Empty<object>(),
+                actuators = Array.Empty<object>(),
+                minings = Array.Empty<object>(),
+                volunteers = Array.Empty<object>(),
+                missions = Array.Empty<object>(),
+                items = Array.Empty<object>(),
+                currencies = Array.Empty<object>()
+            });
+        }
+
+        var characters = new List<object>();
+        var characterSkills = new List<object>();
+        var memories = new List<object>();
+        var modules = new List<object>();
+        var actuators = new List<object>();
+        var minings = new List<object>();
+        var volunteers = new List<object>();
+        var missions = new List<object>();
+        var items = new List<object>();
+        var currencies = new List<object>();
+
+        try
+        {
+            if (db.Characters?.Items != null)
+            {
+                var src = db.Characters.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    characters.Add(new { character_id = r.CharacterMasterId, level = r.Level, rarity = (int)r.CharacterRarity });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Characters: " + ex.Message); }
+
+        try
+        {
+            if (db.CharacterSkills?.Items != null)
+            {
+                var src = db.CharacterSkills.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    characterSkills.Add(new { id = r.Id, character_id = r.CharacterMasterId, skill_master_id = r.CharacterSkillMasterId, level = r.Level });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount CharacterSkills: " + ex.Message); }
+
+        try
+        {
+            if (db.Memories?.Items != null)
+            {
+                var src = db.Memories.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    memories.Add(new { id = r.Id, memory_master_id = r.MMemoryId });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Memories: " + ex.Message); }
+
+        try
+        {
+            if (db.Modules?.Items != null)
+            {
+                var src = db.Modules.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    modules.Add(new { id = r.Id, character_id = r.CharacterId, module_master_id = r.ModuleMasterId, tier = r.Tier, level = r.Level });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Modules: " + ex.Message); }
+
+        try
+        {
+            if (db.Actuators?.Items != null)
+            {
+                var src = db.Actuators.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    actuators.Add(new { id = r.Id, actuator_master_id = r.ActuatorMasterId, level = r.Level });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Actuators: " + ex.Message); }
+
+        try
+        {
+            if (db.Minings?.Items != null)
+            {
+                var src = db.Minings.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    minings.Add(new { id = r.Id, mining_master_id = r.MiningMasterId, current_level = r.CurrentLevel, point = r.Point, today_skip_count = r.TodaySkipCount });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Minings: " + ex.Message); }
+
+        try
+        {
+            if (db.Volunteers?.Items != null)
+            {
+                var src = db.Volunteers.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    string startedAt = null;
+                    try { if (r.StartedAt.HasValue) startedAt = r.StartedAt.Value.ToString("o"); } catch { }
+                    volunteers.Add(new { id = r.Id, volunteer_master_id = r.VolunteerMasterId, completed_count = r.CompletedCount, started_at = startedAt });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Volunteers: " + ex.Message); }
+
+        try
+        {
+            if (db.Missions?.Items != null)
+            {
+                var src = db.Missions.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    missions.Add(new { id = r.Id, mission_master_id = r.MissionMasterId, current_count = r.CurrentCount, is_cleared = r.IsCleared, is_reward_received = r.IsRewardReceived, category = (int)r.Category });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Missions: " + ex.Message); }
+
+        try
+        {
+            if (db.Items?.Items != null)
+            {
+                var src = db.Items.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    items.Add(new { id = r.Id, item_master_id = r.ItemMasterId, stock = r.Stock });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Items: " + ex.Message); }
+
+        try
+        {
+            if (db.Currencies?.Items != null)
+            {
+                var src = db.Currencies.Items;
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var r = src[i];
+                    if (r == null) continue;
+                    currencies.Add(new { id = r.Id, money = r.Money, free_gem = r.FreeGem });
+                }
+            }
+        }
+        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadAccount Currencies: " + ex.Message); }
+
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            memory_db_ready = true,
+            characters,
+            character_skills = characterSkills,
+            memories,
+            modules,
+            actuators,
+            minings,
+            volunteers,
+            missions,
+            items,
+            currencies
+        });
     }
 
     private static string ToggleNoaDebuggerJson()
