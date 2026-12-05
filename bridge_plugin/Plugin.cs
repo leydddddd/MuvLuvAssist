@@ -488,11 +488,31 @@ public class BridgeBehaviour : MonoBehaviour
         if (results.Count == 0)
             return (false, null);
 
-        var hitGo = results[0].gameObject;
+        GameObject hitGo = null;
+        for (int i = 0; i < results.Count; i++)
+        {
+            var cand = results[i].gameObject;
+            if (cand == null)
+                continue;
+            var btn = cand.GetComponentInParent<Button>();
+            if (btn != null && btn.IsInteractable())
+            {
+                hitGo = btn.gameObject;
+                break;
+            }
+            var clickHandler = ExecuteEvents.GetEventHandler<IPointerClickHandler>(cand);
+            if (clickHandler != null)
+            {
+                hitGo = clickHandler;
+                break;
+            }
+        }
+        if (hitGo == null)
+            hitGo = results[0].gameObject;
         if (hitGo == null)
             return (false, null);
 
-        ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerDownHandler);
+        pointer.pointerPress = ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerDownHandler);
         ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerUpHandler);
         ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerClickHandler);
         return (true, hitGo.name);
@@ -729,7 +749,7 @@ public class BridgeBehaviour : MonoBehaviour
                     var r = src[i];
                     if (r == null) continue;
                     string startedAt = null;
-                    try { if (r.StartedAt.HasValue) startedAt = r.StartedAt.Value.ToString("o"); } catch { }
+                    try { if (r.StartedAt != null && r.StartedAt.HasValue) startedAt = r.StartedAt.Value.ToString("o"); } catch { }
                     volunteers.Add(new { id = r.Id, volunteer_master_id = r.VolunteerMasterId, completed_count = r.CompletedCount, started_at = startedAt });
                 }
             }
@@ -868,9 +888,9 @@ public class BridgeBehaviour : MonoBehaviour
         {
             if (ms != null)
             {
-                if (ms.OreAmount.HasValue)
+                if (ms.OreAmount != null && ms.OreAmount.HasValue)
                     ore = (int)ms.OreAmount.Value;
-                if (ms.LastReplayedLevelNumber.HasValue)
+                if (ms.LastReplayedLevelNumber != null && ms.LastReplayedLevelNumber.HasValue)
                     area = ms.LastReplayedLevelNumber.Value;
 
                 var rx = ms.State;
@@ -902,7 +922,7 @@ public class BridgeBehaviour : MonoBehaviour
                             if (pct < 0) pct = 0;
                             if (pct > 100) pct = 100;
                             allHps.Add(pct);
-                            if (mc.Position.HasValue)
+                            if (mc.Position != null && mc.Position.HasValue)
                                 positioned.Add(pct);
                         }
                         var activeHps = positioned.Count > 0 ? positioned : allHps;
@@ -922,7 +942,7 @@ public class BridgeBehaviour : MonoBehaviour
                             avgHpPct = sumV / activeHps.Count;
                         }
                     }
-                    if (st.MazeLevelMasterId.HasValue && db != null && db.MazeLevelsMaster != null)
+                    if (st.MazeLevelMasterId != null && st.MazeLevelMasterId.HasValue && db != null && db.MazeLevelsMaster != null)
                     {
                         var lvlTable = db.MazeLevelsMaster;
                         if (lvlTable.Contains(st.MazeLevelMasterId.Value))
@@ -1003,7 +1023,7 @@ public class BridgeBehaviour : MonoBehaviour
                                             kind = "daily";
                                             if (db != null && db.ItemsMaster != null && db.ItemsMaster.Contains(itemOpt.ItemMasterId))
                                                 optName = db.ItemsMaster[itemOpt.ItemMasterId]?.Name ?? "";
-                                            if (itemOpt.DailyLimitGroupId.HasValue
+                                            if (itemOpt.DailyLimitGroupId != null && itemOpt.DailyLimitGroupId.HasValue
                                                 && limitByGroup.TryGetValue(itemOpt.DailyLimitGroupId.Value, out int rem))
                                             {
                                                 remLim = rem;
@@ -1063,7 +1083,7 @@ public class BridgeBehaviour : MonoBehaviour
                                                     if (bm != null)
                                                     {
                                                         optName = bm.Name ?? "";
-                                                        if (bm.CharacterType.HasValue)
+                                                        if (bm.CharacterType != null && bm.CharacterType.HasValue)
                                                             subTab = bm.CharacterType.Value.ToString();
                                                     }
                                                 }
@@ -1071,7 +1091,7 @@ public class BridgeBehaviour : MonoBehaviour
                                                 {
                                                     if (mzOpt.Costs != null && mzOpt.Costs.Length > 0 && mzOpt.Costs[0] > 0)
                                                         optCost = mzOpt.Costs[0];
-                                                    else if (mzOpt.FixedCost.HasValue && mzOpt.FixedCost.Value > 0)
+                                                    else if (mzOpt.FixedCost != null && mzOpt.FixedCost.HasValue && mzOpt.FixedCost.Value > 0)
                                                         optCost = mzOpt.FixedCost.Value;
                                                 }
                                             }
@@ -1187,7 +1207,7 @@ public class BridgeBehaviour : MonoBehaviour
                         continue;
 
                     string towerKey;
-                    if (!sm.Attribute.HasValue)
+                    if (sm.Attribute == null || !sm.Attribute.HasValue)
                     {
                         towerKey = "all_attributes";
                     }
@@ -1212,7 +1232,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                     int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
                     bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
-                    int? dailyLimit = (lm != null && lm.DailyTryCount.HasValue) ? lm.DailyTryCount.Value : (int?)null;
+                    int? dailyLimit = (lm != null && lm.DailyTryCount != null && lm.DailyTryCount.HasValue) ? lm.DailyTryCount.Value : (int?)null;
                     int dailyUsed = loc != null ? loc.DailyTryCount : 0;
                     int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
                     int clearedSeq = loc != null ? loc.ClearedSequence : 0;
@@ -1257,7 +1277,7 @@ public class BridgeBehaviour : MonoBehaviour
                     var v = volunteers[i];
                     if (v == null)
                         continue;
-                    if (!v.StartedAt.HasValue)
+                    if (v.StartedAt == null || !v.StartedAt.HasValue)
                     {
                         unsetCount++;
                         continue;
@@ -1403,7 +1423,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                 if (exLm != null)
                 {
-                    exDailyTryLimit = exLm.DailyTryCount.HasValue ? exLm.DailyTryCount.Value : (int?)null;
+                    exDailyTryLimit = (exLm.DailyTryCount != null && exLm.DailyTryCount.HasValue) ? exLm.DailyTryCount.Value : (int?)null;
                     int exDailyUsed = 0;
                     if (db.Locations != null && db.Locations.Items != null)
                     {
@@ -1445,12 +1465,12 @@ public class BridgeBehaviour : MonoBehaviour
                         if (recvAt >= bestAt)
                         {
                             bestAt = recvAt;
-                            exFirstDifficultSeq = tdr.FirstDifficultSequence.HasValue
+                            exFirstDifficultSeq = (tdr.FirstDifficultSequence != null && tdr.FirstDifficultSequence.HasValue)
                                 ? tdr.FirstDifficultSequence.Value
                                 : (int?)null;
                         }
                     }
-                    else if (!exFirstDifficultSeq.HasValue && tdr.FirstDifficultSequence.HasValue)
+                    else if (!exFirstDifficultSeq.HasValue && tdr.FirstDifficultSequence != null && tdr.FirstDifficultSequence.HasValue)
                     {
                         exFirstDifficultSeq = tdr.FirstDifficultSequence.Value;
                     }
