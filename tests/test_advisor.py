@@ -303,3 +303,28 @@ def test_tuneup_phase_telemetry_exits_with_zero_tab_clicks_when_unaffordable():
     assert rem == 80
     # Only 1 Done click — zero tab clicks, zero sweep clicks!
     assert len(clicks) == 1
+
+
+def test_ui_graph_normalizes_1920x1080_buttons_without_double_scaling():
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+    from muvluv_assist.win32.input import scale_client_point
+
+    ui_payload = {
+        "ok": True,
+        "width": 1920,
+        "height": 1080,
+        "buttons": [
+            {"x": 1720, "y": 995, "text": "Prepare", "name": "PreparationButton", "path": "MazeLobby/PreparationButton"},
+            {"x": 1680, "y": 980, "text": "Next", "name": "Next Button", "path": "Result Navigation/Next Button"},
+        ],
+    }
+    match = resolve_ui_graph(ui_payload)
+    assert "prepare" in match.buttons
+    # Canonical Y should be scaled down to 1920x1013 space (~933)
+    canon_x, canon_y = match.buttons["prepare"]
+    assert canon_x == 1720
+    assert 932 <= canon_y <= 934
+    # When click_client scales back to 1920x1080, it lands on the exact button center (1720, 995)
+    click_x, click_y = scale_client_point(match.buttons["prepare"], (1920, 1080))
+    assert click_x == 1720
+    assert abs(click_y - 995) <= 1

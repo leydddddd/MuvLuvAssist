@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from muvluv_assist.maze.states import ScreenState
+from muvluv_assist.vision.roi import CANONICAL_SIZE
 
 
 _SIM_TOWER_BUTTON_NAMES: dict[str, str] = {
@@ -51,6 +52,7 @@ def _parse_int_text(txt: str) -> int | None:
 
 def _extract_entries_and_context(
     btns: list[Any],
+    screen_size: tuple[int, int] | None = None,
 ) -> tuple[list[tuple[int, int, str, str, str]], _UiContext]:
     entries: list[tuple[int, int, str, str, str]] = []
     has_auto_party = False
@@ -62,6 +64,17 @@ def _extract_entries_and_context(
     has_result_nav = False
     has_exercises_ui = False
 
+    scale_x = 1.0
+    scale_y = 1.0
+    if (
+        screen_size is not None
+        and screen_size[0] > 0
+        and screen_size[1] > 0
+        and screen_size != CANONICAL_SIZE
+    ):
+        scale_x = CANONICAL_SIZE[0] / float(screen_size[0])
+        scale_y = CANONICAL_SIZE[1] / float(screen_size[1])
+
     for b in btns:
         if not isinstance(b, dict):
             continue
@@ -69,6 +82,9 @@ def _extract_entries_and_context(
         y = b.get("y")
         if not isinstance(x, int) or not isinstance(y, int):
             continue
+        if scale_x != 1.0 or scale_y != 1.0:
+            x = int(round(x * scale_x))
+            y = int(round(y * scale_y))
         txt = str(b.get("text") or "").strip().lower()
         name = str(b.get("name") or "").strip().lower()
         path = str(b.get("path") or "").strip().lower()
@@ -123,7 +139,14 @@ def resolve_ui_graph(
         return UiNodeMatch(state=None)
 
     btns = ui_payload.get("buttons") or []
-    entries, ctx = _extract_entries_and_context(btns)
+    sw = ui_payload.get("width")
+    sh = ui_payload.get("height")
+    screen_size = (
+        (int(sw), int(sh))
+        if isinstance(sw, int) and isinstance(sh, int) and sw > 0 and sh > 0
+        else None
+    )
+    entries, ctx = _extract_entries_and_context(btns, screen_size=screen_size)
 
     by_text: dict[str, tuple[int, int]] = {}
     mapped: dict[str, tuple[int, int]] = {}

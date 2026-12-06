@@ -615,6 +615,18 @@ public class BridgeBehaviour : MonoBehaviour
         }
     }
 
+    private static string SafeIsoDate(Il2CppSystem.DateTimeOffset dto)
+    {
+        try
+        {
+            return dto.ToString("o");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static string ReadAccountJson()
     {
         var db = Plugin.LiveMemoryDb;
@@ -749,7 +761,7 @@ public class BridgeBehaviour : MonoBehaviour
                     var r = src[i];
                     if (r == null) continue;
                     string startedAt = null;
-                    try { if (r.StartedAt != null && r.StartedAt.HasValue) startedAt = r.StartedAt.Value.ToString("o"); } catch { }
+                    try { if (r.StartedAt != null && r.StartedAt.HasValue) startedAt = SafeIsoDate(r.StartedAt.Value); } catch { }
                     volunteers.Add(new { id = r.Id, volunteer_master_id = r.VolunteerMasterId, completed_count = r.CompletedCount, started_at = startedAt });
                 }
             }
@@ -888,10 +900,18 @@ public class BridgeBehaviour : MonoBehaviour
         {
             if (ms != null)
             {
-                if (ms.OreAmount != null && ms.OreAmount.HasValue)
-                    ore = (int)ms.OreAmount.Value;
-                if (ms.LastReplayedLevelNumber != null && ms.LastReplayedLevelNumber.HasValue)
-                    area = ms.LastReplayedLevelNumber.Value;
+                try
+                {
+                    if (ms.OreAmount != null && ms.OreAmount.HasValue)
+                        ore = (int)ms.OreAmount.Value;
+                }
+                catch { }
+                try
+                {
+                    if (ms.LastReplayedLevelNumber != null && ms.LastReplayedLevelNumber.HasValue)
+                        area = ms.LastReplayedLevelNumber.Value;
+                }
+                catch { }
 
                 var rx = ms.State;
                 var st = rx != null ? rx.Value : null;
@@ -1224,8 +1244,12 @@ public class BridgeBehaviour : MonoBehaviour
                     }
 
                     LocationMaster lm = null;
-                    if (db.LocationsMaster != null && db.LocationsMaster.Contains(sm.LocationMasterId))
-                        lm = db.LocationsMaster[sm.LocationMasterId];
+                    try
+                    {
+                        if (db.LocationsMaster != null && db.LocationsMaster.Contains(sm.LocationMasterId))
+                            lm = db.LocationsMaster[sm.LocationMasterId];
+                    }
+                    catch { }
 
                     locByMasterId.TryGetValue(sm.LocationMasterId, out var loc);
                     simById.TryGetValue(sm.Id, out var sim);
@@ -1253,7 +1277,7 @@ public class BridgeBehaviour : MonoBehaviour
                         attempts_left = remaining,
                         day_of_week_flags = dayFlags,
                         is_open_today = isOpenToday,
-                        sequence_updated_at = loc != null ? loc.SequenceUpdatedAt.ToString("o") : null
+                        sequence_updated_at = loc != null ? SafeIsoDate(loc.SequenceUpdatedAt) : null
                     };
                 }
             }
@@ -1291,7 +1315,8 @@ public class BridgeBehaviour : MonoBehaviour
                             miningMinutes = vm.MiningMinutes;
                     }
 
-                    if (DateTimeOffset.TryParse(v.StartedAt.Value.ToString("o"), out var startedAt))
+                    string startedIso = SafeIsoDate(v.StartedAt.Value);
+                    if (startedIso != null && DateTimeOffset.TryParse(startedIso, out var startedAt))
                     {
                         if (nowUtc >= startedAt.AddMinutes(miningMinutes))
                             doneCount++;
@@ -1460,7 +1485,8 @@ public class BridgeBehaviour : MonoBehaviour
                     var tdr = dayResults[i];
                     if (tdr == null)
                         continue;
-                    if (DateTimeOffset.TryParse(tdr.LastReceivedAt.ToString("o"), out var recvAt))
+                    string recvIso = SafeIsoDate(tdr.LastReceivedAt);
+                    if (recvIso != null && DateTimeOffset.TryParse(recvIso, out var recvAt))
                     {
                         if (recvAt >= bestAt)
                         {
