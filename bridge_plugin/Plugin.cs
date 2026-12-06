@@ -330,11 +330,12 @@ public class Plugin : BasePlugin
                 using var doc = JsonDocument.Parse(body);
                 var root = doc.RootElement;
                 string hPath = root.TryGetProperty("path", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString() : "";
+                string expectedText = root.TryGetProperty("text", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : "";
                 int x = root.TryGetProperty("x", out var xp) && xp.ValueKind == JsonValueKind.Number ? xp.GetInt32() : 0;
                 int y = root.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number ? yp.GetInt32() : 0;
 
                 var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                Queue.Enqueue(new PendingRequest("click_button", x, y, 20, tcs, hPath));
+                Queue.Enqueue(new PendingRequest("click_button", x, y, 20, tcs, hPath, expectedText));
                 var json = await tcs.Task.ConfigureAwait(false);
                 await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
                 return;
@@ -373,15 +374,17 @@ internal sealed class PendingRequest
     public readonly int Y;
     public readonly int HoldMs;
     public readonly string Path;
+    public readonly string Text;
     public readonly TaskCompletionSource<string> Completion;
 
-    public PendingRequest(string kind, int x, int y, int holdMs, TaskCompletionSource<string> completion, string path = null)
+    public PendingRequest(string kind, int x, int y, int holdMs, TaskCompletionSource<string> completion, string path = null, string text = null)
     {
         Kind = kind;
         X = x;
         Y = y;
         HoldMs = holdMs;
         Path = path;
+        Text = text;
         Completion = completion;
     }
 }
@@ -474,7 +477,7 @@ public class BridgeBehaviour : MonoBehaviour
                 }
                 else if (req.Kind == "click_button")
                 {
-                    var (clicked, targetName) = DispatchClickButton(req.Path, req.X, req.Y);
+                    var (clicked, targetName) = DispatchClickButton(req.Path, req.Text, req.X, req.Y);
                     var json = JsonSerializer.Serialize(new
                     {
                         clicked,
@@ -547,39 +550,73 @@ public class BridgeBehaviour : MonoBehaviour
         return (true, hitGo.name);
     }
 
-    private static (bool clicked, string target) DispatchClickButton(string hierarchyPath, int fallbackX, int fallbackY)
+    private static (bool clicked, string target) DispatchClickButton(string hierarchyPath, string expectedText, int fallbackX, int fallbackY)
     {
-        if (!string.IsNullOrEmpty(hierarchyPath))
+        bool hasPath = !string.IsNullOrEmpty(hierarchyPath);
+        string wantedText = (expectedText ?? "").Trim();
+        bool hasText = !string.IsNullOrEmpty(wantedText);
+
+        if (hasPath || hasText)
         {
             var es = EventSystem.current;
             var btns = UnityEngine.Object.FindObjectsOfType<Button>(false);
             if (btns != null)
             {
+                Button matched = null;
+                Button substringMatch = null;
                 for (int i = 0; i < btns.Length; i++)
                 {
                     var btn = btns[i];
                     if (btn == null || !btn.gameObject.activeInHierarchy || !btn.isActiveAndEnabled || !btn.interactable)
                         continue;
-                    string hPath = BuildHierarchyPath(btn.transform, 4);
-                    if (!string.Equals(hPath, hierarchyPath, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    if (hasPath)
+                    {
+                        string hPath = BuildHierarchyPath(btn.transform, 4);
+                        if (!string.Equals(hPath, hierarchyPath, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
 
+                    if (!hasText)
+                    {
+                        matched = btn;
+                        break;
+                    }
+
+                    string btnText = (ExtractButtonText(btn.gameObject) ?? "").Trim();
+                    if (string.Equals(btnText, wantedText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = btn;
+                        break;
+                    }
+                    if (substringMatch == null && btnText.IndexOf(wantedText, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        substringMatch = btn;
+                    }
+                }
+
+                if (matched == null)
+                    matched = substringMatch;
+
+                if (matched != null)
+                {
                     if (es != null)
                     {
                         var pointer = new PointerEventData(es)
                         {
                             button = PointerEventData.InputButton.Left
                         };
-                        var go = btn.gameObject;
+                        var go = matched.gameObject;
                         pointer.pointerPress = ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerDownHandler);
                         ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerUpHandler);
-                        ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerClickHandler);
+                        var clickRes = ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerClickHandler);
+                        if (clickRes == null)
+                            matched.onClick?.Invoke();
                     }
                     else
                     {
-                        btn.onClick?.Invoke();
+                        matched.onClick?.Invoke();
                     }
-                    return (true, btn.gameObject.name);
+                    return (true, matched.gameObject.name);
                 }
             }
         }
@@ -686,7 +723,39 @@ public class BridgeBehaviour : MonoBehaviour
         }
     }
 
-    private static bool TryGetNullable<T>(Func<Il2CppSystem.Nullable<T>> getter, out T value) where T : unmanaged
+    private static bool TryGetNullableInt(Func<Il2CppSystem.Nullable<int>> getter, out int value)
+    {
+        value = default;
+        try
+        {
+            var n = getter();
+            if (n != null && n.HasValue)
+            {
+                value = n.Value;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryGetNullableLong(Func<Il2CppSystem.Nullable<long>> getter, out long value)
+    {
+        value = default;
+        try
+        {
+            var n = getter();
+            if (n != null && n.HasValue)
+            {
+                value = n.Value;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryGetNullableAttr(Func<Il2CppSystem.Nullable<CharacterAttributes>> getter, out CharacterAttributes value)
     {
         value = default;
         try
@@ -987,9 +1056,9 @@ public class BridgeBehaviour : MonoBehaviour
         {
             if (ms != null)
             {
-                if (TryGetNullable(() => ms.OreAmount, out long msOre))
+                if (TryGetNullableLong(() => ms.OreAmount, out long msOre))
                     ore = (int)msOre;
-                if (TryGetNullable(() => ms.LastReplayedLevelNumber, out int msArea))
+                if (TryGetNullableInt(() => ms.LastReplayedLevelNumber, out int msArea))
                     area = msArea;
 
                 var rx = ms.State;
@@ -1021,7 +1090,7 @@ public class BridgeBehaviour : MonoBehaviour
                             if (pct < 0) pct = 0;
                             if (pct > 100) pct = 100;
                             allHps.Add(pct);
-                            if (TryGetNullable(() => mc.Position, out int _pos))
+                            if (TryGetNullableInt(() => mc.Position, out int _pos))
                                 positioned.Add(pct);
                         }
                         var activeHps = positioned.Count > 0 ? positioned : allHps;
@@ -1041,7 +1110,7 @@ public class BridgeBehaviour : MonoBehaviour
                             avgHpPct = sumV / activeHps.Count;
                         }
                     }
-                    if (TryGetNullable(() => st.MazeLevelMasterId, out long mazeLvlId) && db != null && db.MazeLevelsMaster != null)
+                    if (TryGetNullableLong(() => st.MazeLevelMasterId, out long mazeLvlId) && db != null && db.MazeLevelsMaster != null)
                     {
                         var lvlTable = db.MazeLevelsMaster;
                         if (lvlTable.Contains(mazeLvlId))
@@ -1307,21 +1376,31 @@ public class BridgeBehaviour : MonoBehaviour
                         if (sm == null)
                             continue;
 
+                        bool hasAttr = TryGetNullableAttr(() => sm.Attribute, out CharacterAttributes smAttr);
                         string towerKey;
-                        if (!TryGetNullable(() => sm.Attribute, out CharacterAttributes smAttr))
-                        {
-                            towerKey = "all_attributes";
-                        }
+                        if (hasAttr && smAttr == CharacterAttributes.Aggressive)
+                            towerKey = "aggressive";
+                        else if (hasAttr && smAttr == CharacterAttributes.Smart)
+                            towerKey = "smart";
+                        else if (hasAttr && smAttr == CharacterAttributes.Shy)
+                            towerKey = "shy";
+                        else if (hasAttr && smAttr == CharacterAttributes.Cute)
+                            towerKey = "cute";
                         else
                         {
-                            towerKey = smAttr switch
-                            {
-                                CharacterAttributes.Aggressive => "aggressive",
-                                CharacterAttributes.Smart => "smart",
-                                CharacterAttributes.Shy => "shy",
-                                CharacterAttributes.Cute => "cute",
-                                _ => smAttr.ToString().ToLowerInvariant()
-                            };
+                            string smNameLower = (sm.Name ?? "").Trim().ToLowerInvariant();
+                            if (smNameLower.Contains("aggressive"))
+                                towerKey = "aggressive";
+                            else if (smNameLower.Contains("smart"))
+                                towerKey = "smart";
+                            else if (smNameLower.Contains("shy"))
+                                towerKey = "shy";
+                            else if (smNameLower.Contains("cute"))
+                                towerKey = "cute";
+                            else if (smNameLower.Contains("all") || !hasAttr)
+                                towerKey = "all_attributes";
+                            else
+                                towerKey = smAttr.ToString().ToLowerInvariant();
                         }
 
                         LocationMaster lm = null;
@@ -1337,7 +1416,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                         int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
                         bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
-                        int? dailyLimit = (lm != null && TryGetNullable(() => lm.DailyTryCount, out int dlVal)) ? dlVal : (int?)null;
+                        int? dailyLimit = (lm != null && TryGetNullableInt(() => lm.DailyTryCount, out int dlVal)) ? dlVal : (int?)null;
                         int dailyUsed = loc != null ? loc.DailyTryCount : 0;
                         int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
                         int clearedSeq = loc != null ? loc.ClearedSequence : 0;
@@ -1534,7 +1613,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                 if (exLm != null)
                 {
-                    exDailyTryLimit = TryGetNullable(() => exLm.DailyTryCount, out int exDlVal) ? exDlVal : (int?)null;
+                    exDailyTryLimit = TryGetNullableInt(() => exLm.DailyTryCount, out int exDlVal) ? exDlVal : (int?)null;
                     int exDailyUsed = 0;
                     if (db.Locations != null && db.Locations.Items != null)
                     {

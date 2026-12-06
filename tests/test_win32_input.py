@@ -697,6 +697,43 @@ def test_direct_bridge_click_button_posts_path_and_fallback_coords(monkeypatch):
         ctrl.click_button("MazeLobby/PreparationButton")
 
 
+def test_direct_bridge_click_button_optional_text_payload(monkeypatch):
+    import json
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    posted = []
+
+    class FakeResp:
+        def read(self) -> bytes:
+            return b'{"clicked": true, "target": "Cell(Clone)"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        posted.append(json.loads(req.data.decode("utf-8")))
+        return FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    t = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: t[0])
+    ctrl = DirectBridgeInputController(cooldown_sec=0.5, mouse_down_ms=20, timeout_sec=1.5)
+
+    assert ctrl.click_button("Path/Cell(Clone)", text="29") is True
+    assert posted[0] == {"path": "Path/Cell(Clone)", "text": "29"}
+
+    t[0] = 101.0
+    assert ctrl.click_button("Path/Cell(Clone)") is True
+    assert posted[1] == {"path": "Path/Cell(Clone)"}
+
+    t[0] = 102.0
+    assert ctrl.click_button("Path/Cell(Clone)", text="   ") is True
+    assert posted[2] == {"path": "Path/Cell(Clone)"}
+
+
 def test_ctypes_find_target_falls_back_to_process_and_unity_class_when_title_mismatches(monkeypatch):
     windows = [
         (101, 4242, True, "HelperOverlay", "Static", (400, 300)),

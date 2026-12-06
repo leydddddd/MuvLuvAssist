@@ -394,6 +394,7 @@ class DirectBridgeInputController:
         path: str,
         fallback_canonical_xy: tuple[int, int] | None = None,
         client_size: tuple[int, int] | None = None,
+        text: str = "",
     ) -> bool:
         """Click a live Unity Button by hierarchy `path` via `POST /click_button`."""
         now = time.monotonic()
@@ -401,6 +402,8 @@ class DirectBridgeInputController:
             return False
 
         body_data: dict[str, Any] = {"path": str(path)}
+        if text and str(text).strip():
+            body_data["text"] = str(text)
         if (
             fallback_canonical_xy is not None
             and client_size is not None
