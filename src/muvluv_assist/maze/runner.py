@@ -417,11 +417,16 @@ class MazeRunner:
         if self._finalize_pending_run(ScreenState.OUTSIDE_MAZE.value):
             return "STOP"
 
-        if "maze mode" in obs.header_text.lower():
-            if not self._click(hwnd, _MAZE_MODE_NORMAL_PT, client_size):
+        if (
+            self._tick_ui_match is not None and "maze_mode_normal" in self._tick_ui_match.buttons
+        ) or "maze mode" in obs.header_text.lower():
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "maze_mode_normal", _MAZE_MODE_NORMAL_PT, client_size
+            )
+            if not clicked:
                 return "WAIT"
             self.logger.status(
-                f"[Run #{self.run_num} | Nav] Maze Mode -> clicking NORMAL"
+                f"[Run #{self.run_num} | Nav] [{btn_src}] Maze Mode -> clicking NORMAL"
             )
             return "Nav -> Maze Mode NORMAL"
 
@@ -893,9 +898,26 @@ class MazeRunner:
                 pl = prio.strip().lower()
                 if not pl:
                     continue
-                for text in opt_texts:
-                    if pl in text.lower():
-                        chosen_text = text
+                terms = (
+                    (
+                        "escape",
+                        "run away",
+                        "retreat",
+                        "flee",
+                        "leave",
+                        "ignore",
+                        "pass",
+                        "walk away",
+                    )
+                    if pl == "escape"
+                    else (pl,)
+                )
+                for term in terms:
+                    for text in opt_texts:
+                        if term in text.lower():
+                            chosen_text = text
+                            break
+                    if chosen_text is not None:
                         break
                 if chosen_text is not None:
                     break
@@ -1188,6 +1210,7 @@ class MazeRunner:
         self._tick_ui_payload = None
         self._tick_ui_match = None
         live_area: int | None = None
+        live_lobby_area: int | None = None
         live_progress: str | None = None
         live_ore: int | None = None
 
@@ -1198,6 +1221,7 @@ class MazeRunner:
                     self._tick_live_state = st
                     maze_st = st.get("maze") or {}
                     raw_area = maze_st.get("area")
+                    raw_lobby_area = maze_st.get("lobby_area")
                     raw_ore = maze_st.get("ore")
                     raw_prog = maze_st.get("progress")
                     if (
@@ -1206,6 +1230,12 @@ class MazeRunner:
                         and raw_area > 0
                     ):
                         live_area = raw_area
+                    if (
+                        isinstance(raw_lobby_area, int)
+                        and not isinstance(raw_lobby_area, bool)
+                        and raw_lobby_area > 0
+                    ):
+                        live_lobby_area = raw_lobby_area
                     if (
                         isinstance(raw_ore, int)
                         and not isinstance(raw_ore, bool)
@@ -1295,11 +1325,16 @@ class MazeRunner:
                 )
             )
         )
+        lobby_bridge_area = (
+            live_lobby_area
+            if self.cfg.start_area.mode in ("fixed", "progression")
+            else (live_lobby_area if live_lobby_area is not None else live_area)
+        )
         needs_lobby_area_ocr = (
             self._tick_ui_match is not None
             and self._tick_ui_match.state == ScreenState.LOBBY
             and self.cfg.start_area.mode in ("fixed", "progression")
-            and live_area is None
+            and live_lobby_area is None
         )
         live_phase = str(
             ((self._tick_live_state or {}).get("maze") or {}).get("phase") or ""
@@ -1311,7 +1346,12 @@ class MazeRunner:
             and self._tick_ui_match.state is not None
             and not needs_lobby_area_ocr
         ):
-            self._area_source = "MemoryDB" if live_area is not None else "OCR"
+            tick_area = (
+                lobby_bridge_area
+                if self._tick_ui_match.state == ScreenState.LOBBY
+                else live_area
+            )
+            self._area_source = "MemoryDB" if tick_area is not None else "OCR"
             self._ore_source = "MemoryDB" if live_ore is not None else "OCR"
             active_screen = str(
                 (self._tick_ui_payload or {}).get("active_screen") or ""
@@ -1319,6 +1359,11 @@ class MazeRunner:
             btns = self._tick_ui_match.buttons
             if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
                 hdr = "UI Modal"
+            elif (
+                self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                and btns.get("maze_mode_normal") is not None
+            ):
+                hdr = "Maze Mode"
             elif self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE and (
                 "maze_dive" in btns
                 or "simulate_battle" in btns
@@ -1331,7 +1376,7 @@ class MazeRunner:
                 hdr = active_screen or "UI Graph"
             obs = ScreenObservation(
                 state=self._tick_ui_match.state,
-                area=live_area,
+                area=tick_area,
                 progress=live_progress,
                 ore=live_ore,
                 header_text=hdr,
@@ -1358,20 +1403,7 @@ class MazeRunner:
                     return "STOP"
                 return "WAIT"
             obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
-            if (
-                live_area is not None
-                and (obs.area is None or obs.state == ScreenState.LOBBY)
-            ):
-                self._area_source = "MemoryDB"
-                obs = ScreenObservation(
-                    state=obs.state,
-                    area=live_area,
-                    progress=obs.progress,
-                    ore=obs.ore,
-                    header_text=obs.header_text,
-                )
-            else:
-                self._area_source = "OCR"
+            ocr_area = obs.area
             if live_ore is not None:
                 self._ore_source = "MemoryDB"
                 obs = ScreenObservation(
@@ -1443,6 +1475,25 @@ class MazeRunner:
                         ore=obs.ore,
                         header_text=f"MemoryDB:{live_phase}",
                     )
+
+            bridge_area = (
+                lobby_bridge_area
+                if obs.state == ScreenState.LOBBY
+                else live_area
+            )
+            if bridge_area is not None and (
+                ocr_area is None or obs.state == ScreenState.LOBBY
+            ):
+                self._area_source = "MemoryDB"
+                obs = ScreenObservation(
+                    state=obs.state,
+                    area=bridge_area,
+                    progress=obs.progress,
+                    ore=obs.ore,
+                    header_text=obs.header_text,
+                )
+            else:
+                self._area_source = "OCR"
 
         self.last_state = obs.state
 

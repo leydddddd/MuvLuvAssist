@@ -40,6 +40,7 @@ public class Plugin : BasePlugin
     internal static volatile bool NoaDebuggerVisible = false;
     internal static volatile MemoryDB LiveMemoryDb = null;
     internal static volatile MazeStateService LiveMazeStateService = null;
+    internal static volatile int LiveLobbyArea = 0;
     internal static volatile object LiveTuneUpController = null;
     internal static PropertyInfo TuneUpOreProp = null;
     internal static PropertyInfo TuneUpCategoryProp = null;
@@ -70,6 +71,7 @@ public class Plugin : BasePlugin
         _harmony = new Harmony("com.muvluv.bridge");
         PatchMemoryDb(_harmony);
         PatchMazeState(_harmony);
+        PatchMazeTop(_harmony);
         PatchBattle(_harmony);
         PatchTuneUpStore(_harmony);
 
@@ -137,6 +139,34 @@ public class Plugin : BasePlugin
             {
                 LogSource?.LogWarning($"Failed to Harmony patch MazeStateService.{mName}: {ex.Message}");
             }
+        }
+    }
+
+    private static void PatchMazeTop(Harmony harmony)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        try
+        {
+            var topType = typeof(MazeStateService).Assembly.GetType("Assets.GameUi.Maze.Top.MazeTopController");
+            if (topType == null)
+            {
+                LogSource?.LogWarning("MazeTopController not found in GameUi assembly");
+                return;
+            }
+            var refreshMethod = topType.GetMethod("RefreshLevelModel", flags);
+            if (refreshMethod != null)
+            {
+                harmony.Patch(refreshMethod, postfix: new HarmonyMethod(typeof(MazeTopPatches), nameof(MazeTopPatches.RefreshLevelModelPostfix)));
+                LogSource?.LogInfo("Harmony patched MazeTopController.RefreshLevelModel");
+            }
+            else
+            {
+                LogSource?.LogWarning("MazeTopController.RefreshLevelModel not found for Harmony patch");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSource?.LogWarning($"Failed to Harmony patch MazeTopController.RefreshLevelModel: {ex.Message}");
         }
     }
 
@@ -1977,6 +2007,7 @@ public class BridgeBehaviour : MonoBehaviour
             maze = new
             {
                 area,
+                lobby_area = Plugin.LiveLobbyArea > 0 ? Plugin.LiveLobbyArea : (int?)null,
                 progress,
                 phase = mazePhase,
                 ore,
@@ -2351,5 +2382,19 @@ internal static class MazeStatePatches
     {
         if (__instance != null)
             Plugin.LiveMazeStateService = __instance;
+    }
+}
+
+internal static class MazeTopPatches
+{
+    [HarmonyPostfix]
+    public static void RefreshLevelModelPostfix(int __0)
+    {
+        try
+        {
+            if (__0 > 0)
+                Plugin.LiveLobbyArea = __0;
+        }
+        catch { }
     }
 }

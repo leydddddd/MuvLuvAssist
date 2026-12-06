@@ -44,6 +44,7 @@ class _UiContext:
     has_modal: bool
     has_result_nav: bool
     has_exercises_ui: bool
+    has_maze_mode_window: bool
 
 
 def _parse_int_text(txt: str) -> int | None:
@@ -64,6 +65,7 @@ def _extract_entries_and_context(
     has_raw_modal = False
     has_result_nav = False
     has_exercises_ui = False
+    has_maze_mode_window = False
 
     scale_x = 1.0
     scale_y = 1.0
@@ -100,6 +102,8 @@ def _extract_entries_and_context(
             has_volunteer_window = True
         if "idleactivitywindow" in path or "idleactivitymodalframe" in path:
             has_idle_activity = True
+        if "mazetopwindow" in path:
+            has_maze_mode_window = True
         if "rewardmodalwindow" in path:
             has_reward_modal = True
         elif "modalframe" in path or "dialogclosebutton" in name:
@@ -113,11 +117,15 @@ def _extract_entries_and_context(
         ):
             has_exercises_ui = True
 
-    # Volunteer, VolunteerBulk, IdleActivity, and AutoParty windows all contain
+    # Volunteer, VolunteerBulk, IdleActivity, AutoParty, and MazeTopWindow all contain
     # ModalFrame / DialogCloseButton nodes; never classify them as PROMO_POPUP
     # unless an actual RewardModalWindow sits on top.
     is_non_promo_window = (
-        has_auto_party or has_volunteer_window or has_volunteer_bulk or has_idle_activity
+        has_auto_party
+        or has_volunteer_window
+        or has_volunteer_bulk
+        or has_idle_activity
+        or has_maze_mode_window
     )
     ctx = _UiContext(
         has_auto_party=has_auto_party,
@@ -128,6 +136,7 @@ def _extract_entries_and_context(
         has_modal=has_reward_modal or (has_raw_modal and not is_non_promo_window),
         has_result_nav=has_result_nav,
         has_exercises_ui=has_exercises_ui,
+        has_maze_mode_window=has_maze_mode_window,
     )
     return entries, ctx
 
@@ -312,8 +321,18 @@ def resolve_ui_graph(
             _setdefault_btn("quest_tab", (x, y), raw_path)
         elif txt == "simulate battle":
             _setdefault_btn("simulate_battle", (x, y), raw_path)
-        elif txt == "maze dive" or "mazedive" in name:
+        elif (
+            txt == "maze dive"
+            or "mazedive" in name
+            or name == "maze"
+            or "questtop/container/maze" in path
+        ):
             _setdefault_btn("maze_dive", (x, y), raw_path)
+        elif (
+            "mazetopwindow" in path
+            and ("normal" in txt or "normal" in name or "normal" in path)
+        ) or (ctx.has_maze_mode_window and txt == "normal"):
+            _setdefault_btn("maze_mode_normal", (x, y), raw_path)
         elif is_reward_btn and txt in ("close", "ok"):
             _set_btn("popup_close", (x, y), raw_path)
         elif txt in ("close", "ok"):
@@ -427,6 +446,8 @@ def resolve_ui_graph(
         or "home_idle_activity" in mapped
         or "simulate_battle" in mapped
         or "maze_dive" in mapped
+        or ctx.has_maze_mode_window
+        or "maze_mode_normal" in mapped
     ):
         inferred_state = ScreenState.OUTSIDE_MAZE
     elif "popup_close" in mapped and "next" not in mapped:

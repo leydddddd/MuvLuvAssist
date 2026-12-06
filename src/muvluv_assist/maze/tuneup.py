@@ -757,6 +757,7 @@ class TuneUpSpender:
         session_lvmax: set[tuple[str, str, str]],
         daily_exhausted: bool = False,
         live_options: list[dict[str, Any]] | None = None,
+        exhausted_daily_subtabs: set[str] | None = None,
     ) -> tuple[list[tuple[TuneUpRule, str, tuple[str, str, str]]], int | None]:
         """Pre-validate the priority queue against live MemoryDB options, tracker & known costs.
 
@@ -772,8 +773,12 @@ class TuneUpSpender:
             canonical_tab = _canonical_tab_name(rule.tab)
             if canonical_tab is None:
                 continue
-            if canonical_tab == "Daily" and daily_exhausted:
-                continue
+            if canonical_tab == "Daily":
+                sub_key = _normalize_subtab(rule.sub_tab or "")
+                if daily_exhausted or (
+                    exhausted_daily_subtabs is not None and sub_key in exhausted_daily_subtabs
+                ):
+                    continue
             rule_key = (
                 canonical_tab.lower(),
                 (rule.sub_tab or "").strip().lower(),
@@ -850,6 +855,30 @@ class TuneUpSpender:
             planned.append((rule, canonical_tab, rule_key))
         return (planned, min_unaffordable)
 
+    def _record_daily_exhaustion(
+        self,
+        ore: int,
+        rule: TuneUpRule,
+        sub_key: str,
+        limit: tuple[int, int],
+        exhausted_daily_subtabs: set[str],
+    ) -> bool:
+        """Record a Daily limit 0/Y on a sub-tab (or whole tab when un-subtabbed)."""
+        if sub_key:
+            exhausted_daily_subtabs.add(sub_key)
+            self.logger.status(
+                f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} on '{rule.sub_tab}' -> skipping remaining '{rule.sub_tab}' rules"
+            )
+            all_exhausted = False
+        else:
+            self.logger.status(
+                f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} -> skipping Daily rules"
+            )
+            all_exhausted = True
+        if self.tracker is not None and self.cfg.use_tracker:
+            self.tracker.mark_daily_exhausted(rule.sub_tab)
+        return all_exhausted
+
     def run_spend_session(
         self,
         hwnd: int,
@@ -911,7 +940,8 @@ class TuneUpSpender:
 
         assumed_tab: str | None = _detect_active_tab(frame, live_state=live_state)
         assumed_subtab: str | None = None
-        daily_exhausted = False
+        all_daily_exhausted = False
+        exhausted_daily_subtabs: set[str] = set()
         session_lvmax: set[tuple[str, str, str]] = set()
         unavailable_mult_tabs: set[tuple[str, str]] = set()
 
@@ -920,11 +950,16 @@ class TuneUpSpender:
         if isinstance(tu_phase, dict):
             ex_limits = tu_phase.get("exchange_limits")
             if isinstance(ex_limits, list) and ex_limits:
+                for lim in ex_limits:
+                    if isinstance(lim, dict) and int(lim.get("remaining_limit", 1) or 0) <= 0:
+                        grp = _normalize_subtab(str(lim.get("group_name") or ""))
+                        if grp:
+                            exhausted_daily_subtabs.add(grp)
                 if all(
                     isinstance(lim, dict) and int(lim.get("remaining_limit", 1) or 0) <= 0
                     for lim in ex_limits
                 ):
-                    daily_exhausted = True
+                    all_daily_exhausted = True
                     self.logger.status(
                         f"[Tune-up | Ore: {ore}] [MemoryDB] Daily limits exhausted -> skipping Daily tab"
                     )
@@ -950,8 +985,9 @@ class TuneUpSpender:
         planned_queue, min_unaffordable = self._plan_spend_queue(
             ore,
             session_lvmax,
-            daily_exhausted,
+            all_daily_exhausted,
             live_options=live_options if isinstance(live_options, list) else None,
+            exhausted_daily_subtabs=exhausted_daily_subtabs,
         )
         if not planned_queue and not self.cfg.sweep_type_gear_fallback:
             note = f" (min known cost={min_unaffordable} > {ore})" if min_unaffordable is not None else ""
@@ -971,7 +1007,10 @@ class TuneUpSpender:
                 self.logger.debug(f"[Tune-up] Skipping cached LvMAX item {rule.item!r}")
                 continue
 
-            if canonical_tab == "Daily" and daily_exhausted:
+            sub_key = _normalize_subtab(rule.sub_tab or "")
+            if canonical_tab == "Daily" and (
+                all_daily_exhausted or sub_key in exhausted_daily_subtabs
+            ):
                 self.logger.debug(
                     f"[Tune-up] Skipping Daily rule {rule.item!r} (Today's Limit exhausted)"
                 )
@@ -996,23 +1035,21 @@ class TuneUpSpender:
             if assumed_tab != canonical_tab:
                 continue
 
-            if canonical_tab == "Daily":
-                limit = self.read_daily_limit(frame)
-                if limit is not None and limit[0] <= 0:
-                    daily_exhausted = True
-                    if self.tracker is not None and self.cfg.use_tracker:
-                        self.tracker.mark_daily_exhausted(rule.sub_tab)
-                    self.logger.status(
-                        f"[Tune-up | Ore: {ore}] Daily limit {limit[0]}/{limit[1]} -> skipping Daily rules"
-                    )
-                    continue
-
             if rule.sub_tab is not None:
                 frame, assumed_subtab = self._navigate_subtab(
                     rule.sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
                 )
                 if frame is None:
                     return -1
+
+            if canonical_tab == "Daily":
+                limit = self.read_daily_limit(frame)
+                if limit is not None and limit[0] <= 0:
+                    if self._record_daily_exhaustion(
+                        ore, rule, sub_key, limit, exhausted_daily_subtabs
+                    ):
+                        all_daily_exhausted = True
+                    continue
 
             effective_mode = rule.spend_mode if rule.spend_mode is not None else self.cfg.spend_mode
             mult_ok, frame, target_mult = self._prepare_rule_multiplier(
@@ -1048,9 +1085,10 @@ class TuneUpSpender:
             if canonical_tab == "Daily":
                 limit = self.read_daily_limit(frame)
                 if limit is not None and limit[0] <= 0:
-                    daily_exhausted = True
-                    if self.tracker is not None and self.cfg.use_tracker:
-                        self.tracker.mark_daily_exhausted(rule.sub_tab)
+                    if self._record_daily_exhaustion(
+                        ore, rule, sub_key, limit, exhausted_daily_subtabs
+                    ):
+                        all_daily_exhausted = True
 
         if ore > 0 and self.cfg.sweep_type_gear_fallback:
             ore = self._sweep_remaining_ore(

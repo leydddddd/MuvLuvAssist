@@ -479,11 +479,11 @@ def test_session_daily_limit_zero_spillover(
         )
         assert remaining == 0
         clicked_pts = [xy for _, xy, _ in rec.clicks]
-        # Never click any Daily subtab or Daily purchase card when Today's Limit is 0/10
+        # Each Daily sub-tab checks its own limit without ever clicking Daily purchase cards
         artifacts_idx = clicked_pts.index(TUNEUP_TAB_PTS["Artifacts"])
         daily_phase_clicks = clicked_pts[:artifacts_idx]
-        assert not any(pt in daily_phase_clicks for pt in TUNEUP_SUBTAB_PTS)
-        assert TUNEUP_SUBTAB_PTS[1] not in clicked_pts
+        assert TUNEUP_SUBTAB_PTS[0] in daily_phase_clicks
+        assert TUNEUP_SUBTAB_PTS[1] in daily_phase_clicks
         assert btn_daily not in clicked_pts
         assert TUNEUP_TAB_PTS["Artifacts"] in clicked_pts
         assert btn_atk in clicked_pts
@@ -534,8 +534,123 @@ def test_session_daily_limit_zero_spillover(
         )
         assert spender_mining.run_spend_session(103, CANONICAL_SIZE, lambda: dummy) == 0
         mining_clicks = [xy for _, xy, _ in rec_mining.clicks]
-        assert not any(pt in mining_clicks for pt in TUNEUP_SUBTAB_PTS)
+        mining_phase_clicks = mining_clicks[mining_clicks.index(TUNEUP_TAB_PTS["Mining"]) :]
+        assert not any(pt in mining_phase_clicks for pt in TUNEUP_SUBTAB_PTS)
         assert mining_clicks[-1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+
+
+def test_daily_per_subtab_limit_does_not_skip_other_daily_subtabs(
+    ocr_engine: OcrEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    logger = _make_logger(tmp_path)
+    try:
+        cfg = TuneUpConfig(
+            spend_mode="single",
+            sweep_type_gear_fallback=False,
+            priority_queue=[
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report I",
+                    item="Aggressive Skill Report I",
+                ),
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report I",
+                    item="Smart Skill Report I",
+                ),
+                TuneUpRule(
+                    tab="Daily",
+                    sub_tab="Skill Report II",
+                    item="Aggressive Skill Report II",
+                ),
+            ],
+        )
+        rec = RecordingInput()
+        spender = TuneUpSpender(cfg, ocr_engine, rec, logger, settle_sec=0.0)
+
+        state = {
+            "ore": 40,
+            "tab": "Daily",
+            "sub_tab": "Skill Report I",
+            "limits": {"Skill Report I": 1, "Skill Report II": 20},
+        }
+        btn_agg_1 = (906, 326)
+        btn_smart_1 = (1641, 326)
+        btn_agg_2 = (906, 512)
+        daily_limit_reads: list[str] = []
+
+        def on_click(xy: tuple[int, int]) -> None:
+            if xy == TUNEUP_SUBTAB_PTS[0]:
+                state["sub_tab"] = "Skill Report I"
+            elif xy == TUNEUP_SUBTAB_PTS[1]:
+                state["sub_tab"] = "Skill Report II"
+            elif xy == btn_agg_1 and state["ore"] >= 20 and state["limits"]["Skill Report I"] > 0:
+                state["ore"] -= 20
+                state["limits"]["Skill Report I"] -= 1
+            elif xy == btn_agg_2 and state["ore"] >= 20 and state["limits"]["Skill Report II"] > 0:
+                state["ore"] -= 20
+                state["limits"]["Skill Report II"] -= 1
+
+        rec.on_click = on_click
+        dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+        monkeypatch.setattr(spender, "read_ore", lambda _bgr: state["ore"])
+        monkeypatch.setattr(spender, "read_multiplier", lambda _bgr: "x1")
+
+        def fake_read_daily_limit(_bgr: np.ndarray) -> tuple[int, int] | None:
+            daily_limit_reads.append(state["sub_tab"])
+            return (state["limits"][state["sub_tab"]], 20)
+
+        monkeypatch.setattr(spender, "read_daily_limit", fake_read_daily_limit)
+
+        def fake_inspect(_bgr: np.ndarray) -> list[TuneUpCard]:
+            if state["sub_tab"] == "Skill Report I":
+                lim = state["limits"]["Skill Report I"]
+                return [
+                    TuneUpCard(
+                        title="Aggressive Skill Report I",
+                        level_text="Stock: 10",
+                        button_state="action" if lim > 0 else "disabled",
+                        button_xy=btn_agg_1,
+                        cost=20,
+                    ),
+                    TuneUpCard(
+                        title="Smart Skill Report I",
+                        level_text="Stock: 10",
+                        button_state="action" if lim > 0 else "disabled",
+                        button_xy=btn_smart_1,
+                        cost=20,
+                    ),
+                ]
+            return [
+                TuneUpCard(
+                    title="Aggressive Skill Report II",
+                    level_text="Stock: 10",
+                    button_state="action" if state["ore"] >= 20 else "not_enough",
+                    button_xy=btn_agg_2,
+                    cost=20,
+                )
+            ]
+
+        monkeypatch.setattr(spender, "inspect_cards", fake_inspect)
+
+        remaining = spender.run_spend_session(
+            hwnd=201,
+            client_size=CANONICAL_SIZE,
+            capture_fn=lambda: dummy,
+        )
+        assert remaining == 0
+        clicked_pts = [xy for _, xy, _ in rec.clicks]
+        assert btn_agg_1 in clicked_pts
+        assert btn_smart_1 not in clicked_pts
+        assert TUNEUP_SUBTAB_PTS[1] in clicked_pts
+        assert btn_agg_2 in clicked_pts
+        # read_daily_limit for Skill Report II happened AFTER clicking Skill Report II subtab
+        assert "Skill Report II" in daily_limit_reads
+        assert clicked_pts.index(TUNEUP_SUBTAB_PTS[1]) < clicked_pts.index(btn_agg_2)
+        assert clicked_pts[-1] == TUNEUP_DONE_PT
     finally:
         logger.close()
 
@@ -1542,4 +1657,33 @@ def test_background_tuneup_planner_distinguishes_artifact_subtabs():
     assert [(r.sub_tab, r.item) for r, _, _ in planned] == [
         ("Agile", "Artifact - AS"),
         ("Agile", "Artifact - CRT"),
+    ]
+
+
+def test_daily_exchange_limits_partial_exhaustion_keeps_remaining_subtabs():
+    cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=False,
+        priority_queue=[
+            TuneUpRule(tab="Daily", sub_tab="Skill Report I", item="Aggressive Skill Report I"),
+            TuneUpRule(tab="Daily", sub_tab="Skill Report II", item="Aggressive Skill Report II"),
+        ],
+    )
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+    spender = TuneUpSpender(cfg=cfg, input_ctrl=None, ocr=None, logger=_DummyLogger())
+    planned, _ = spender._plan_spend_queue(
+        ore=500,
+        session_lvmax=set(),
+        daily_exhausted=False,
+        exhausted_daily_subtabs={"skill report i"},
+    )
+    assert [(r.sub_tab, r.item) for r, _, _ in planned] == [
+        ("Skill Report II", "Aggressive Skill Report II"),
     ]

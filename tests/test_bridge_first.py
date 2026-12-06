@@ -293,7 +293,7 @@ def test_maze_runner_bridge_first_zero_ocr_and_lazy_result_capture(
 
     state_seq = [
         {"ok": True, "in_battle": False, "maze": {"phase": "NoActiveMaze", "area": 25, "ore": 100}},
-        {"ok": True, "in_battle": False, "maze": {"phase": "NoActiveMaze", "area": 25, "ore": 100}},
+        {"ok": True, "in_battle": False, "maze": {"phase": "NoActiveMaze", "area": 25, "lobby_area": 25, "ore": 100}},
         {"ok": True, "in_battle": False, "maze": {"phase": "PartyFormation", "area": 25, "ore": 100}},
         {"ok": True, "in_battle": True, "maze": {"phase": "Battle", "area": 25, "ore": 100}},
         {"ok": True, "in_battle": True, "maze": {"phase": "Battle", "area": 25, "ore": 100}},
@@ -1210,5 +1210,253 @@ def test_tuneup_spender_reads_live_tuneup_store_zero_ocr_and_falls_back(
         assert spender.read_multiplier(bgr) == "x10"
         assert ocr_spy.read_int_calls >= 1
         assert ocr_spy.read_text_calls >= 1
+    finally:
+        logger.close()
+
+
+def test_lobby_fixed_start_area_uses_lobby_area_not_stale_last_replayed_and_falls_back_to_ocr(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    lobby_ui = {
+        "ok": True,
+        "active_screen": "Lobby",
+        "buttons": [
+            {
+                "name": "Button Variant LeftArrow",
+                "path": "AreaContainer/Area/LeftArrowContainer/Button Variant LeftArrow",
+                "text": "",
+                "x": 988,
+                "y": 357,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant RightArrow",
+                "path": "AreaContainer/Area/RightArrowContainer/Button Variant RightArrow",
+                "text": "",
+                "x": 1827,
+                "y": 357,
+                "interactable": True,
+            },
+            {
+                "name": "PreparationButton",
+                "path": "Panel/Buttons/PreparationButton",
+                "text": "Prepare",
+                "x": 1669,
+                "y": 835,
+                "interactable": True,
+            },
+        ],
+    }
+
+    # 1) Bridge reports stale area=100 (LastReplayedLevelNumber) while live lobby_area=101 -> clicks '<'
+    win_zero = SpyWindowController()
+    ocr_zero = SpyOcrEngine()
+    inp_zero = BridgeSpyInput(
+        ui_sequence=[lobby_ui],
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "maze": {"phase": "NoActiveMaze", "area": 100, "lobby_area": 101, "ore": 0},
+            }
+        ],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        start_area=StartAreaConfig(mode="fixed", target_area=100),
+    )
+    logger1 = AssistLogger(tmp_path / "lobby_area_101")
+    try:
+        runner1 = MazeRunner(
+            cfg,
+            win_zero,  # type: ignore[arg-type]
+            inp_zero,  # type: ignore[arg-type]
+            ocr_zero,  # type: ignore[arg-type]
+            logger1,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner1.step_once()
+        assert res1 == "Start Area 101 -> 100 (<)"
+        assert win_zero.capture_calls == 0
+        assert ocr_zero.read_text_calls == 0
+        assert ocr_zero.read_int_calls == 0
+        assert [p for p, _, _ in inp_zero.button_clicks] == [
+            "AreaContainer/Area/LeftArrowContainer/Button Variant LeftArrow"
+        ]
+    finally:
+        logger1.close()
+
+    # 2) lobby_area is None while stale area=100 is present -> must lazily capture + OCR Lobby Area 101
+    img_101 = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img_101)
+    font_lg = ImageFont.load_default(size=44)
+    font_xl = ImageFont.load_default(size=72)
+    draw.rectangle((130, 18, 445, 84), fill=(245, 248, 252))
+    draw.text((160, 28), "Maze Dive", fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((1300, 265, 1735, 425), fill=(240, 244, 250))
+    draw.text((1440, 305), "101", fill=(25, 35, 55), font=font_xl)
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Prepare", fill=(255, 255, 255), font=font_lg)
+
+    win_ocr = SpyWindowController([img_101])
+    ocr_spy = SpyOcrEngine(ocr_engine)
+    inp_ocr = BridgeSpyInput(
+        ui_sequence=[lobby_ui],
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "maze": {"phase": "NoActiveMaze", "area": 100, "lobby_area": None, "ore": 0},
+            }
+        ],
+    )
+    logger2 = AssistLogger(tmp_path / "lobby_area_none_ocr")
+    try:
+        runner2 = MazeRunner(
+            cfg,
+            win_ocr,  # type: ignore[arg-type]
+            inp_ocr,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res2 = runner2.step_once()
+        assert res2 == "Start Area 101 -> 100 (<)"
+        assert win_ocr.capture_calls == 1
+        assert [p for p, _, _ in inp_ocr.button_clicks] == [
+            "AreaContainer/Area/LeftArrowContainer/Button Variant LeftArrow"
+        ]
+    finally:
+        logger2.close()
+
+
+def test_ui_graph_maps_maze_top_window_normal_and_quest_top_maze(tmp_path: Path):
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Maze",
+                "path": "GameUi/QuestTop/Container/Maze/Maze",
+                "text": "",
+                "x": 1590,
+                "y": 325,
+                "interactable": True,
+            }
+        ],
+    }
+    m_quest = resolve_ui_graph(quest_ui)
+    assert m_quest.state == ScreenState.OUTSIDE_MAZE
+    assert m_quest.buttons["maze_dive"] == (1590, 325)
+    assert m_quest.button_paths["maze_dive"] == "GameUi/QuestTop/Container/Maze/Maze"
+
+    maze_mode_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "NormalButton",
+                "path": "SafeArea/GameUi/MazeTopWindow/ModalFrame/Container/Normal",
+                "text": "Normal",
+                "x": 720,
+                "y": 500,
+                "interactable": True,
+            },
+            {
+                "name": "DialogCloseButton",
+                "path": "SafeArea/GameUi/MazeTopWindow/ModalFrame/UpperRight/DialogCloseButton",
+                "text": "",
+                "x": 1400,
+                "y": 100,
+                "interactable": True,
+            },
+        ],
+    }
+    m_mode = resolve_ui_graph(maze_mode_ui)
+    assert m_mode.state == ScreenState.OUTSIDE_MAZE
+    assert m_mode.buttons["maze_mode_normal"] == (720, 500)
+    assert (
+        m_mode.button_paths["maze_mode_normal"]
+        == "SafeArea/GameUi/MazeTopWindow/ModalFrame/Container/Normal"
+    )
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=[maze_mode_ui],
+        state_sequence=[{"ok": True, "in_battle": False}],
+    )
+    logger = AssistLogger(tmp_path / "maze_mode_zero_ocr")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Nav -> Maze Mode NORMAL"
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "SafeArea/GameUi/MazeTopWindow/ModalFrame/Container/Normal"
+        ]
+    finally:
+        logger.close()
+
+
+def test_maze_runner_event_escape_synonyms_on_low_hp(tmp_path: Path):
+    event_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "buttons": [],
+    }
+    state_low_hp = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "EncounterDecision",
+            "area": 100,
+            "ore": 50,
+            "min_hp_pct": 22,
+            "event_decision": {
+                "title": "Ambush",
+                "body": "Enemies ahead",
+                "options": [
+                    {"option_id": 1, "text": "Fight"},
+                    {"option_id": 2, "text": "Run away"},
+                ],
+            },
+        },
+    }
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(ui_sequence=[event_ui], state_sequence=[state_low_hp])
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        event=EventConfig(priority=["Fight", "Take Ore", "Escape"], escape_hp_threshold=35),
+    )
+    logger = AssistLogger(tmp_path / "event_escape_synonym")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Event -> Run away (MemoryDB)"
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert inp.button_click_texts == ["Run away"]
     finally:
         logger.close()
