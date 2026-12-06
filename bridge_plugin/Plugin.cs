@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -16,6 +17,7 @@ using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
 using HarmonyLib;
+using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.Injection;
 using NoaDebugger;
 using System.Text.RegularExpressions;
@@ -111,31 +113,6 @@ public class Plugin : BasePlugin
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         var postfix = new HarmonyMethod(typeof(MazeStatePatches), nameof(MazeStatePatches.CapturePostfix));
-
-        try
-        {
-            var ctors = typeof(MazeStateService).GetConstructors(flags);
-            for (int i = 0; i < ctors.Length; i++)
-            {
-                var ctor = ctors[i];
-                var parms = ctor.GetParameters();
-                if (parms.Length == 1 && parms[0].ParameterType == typeof(IntPtr))
-                    continue;
-                try
-                {
-                    harmony.Patch(ctor, postfix: postfix);
-                    LogSource?.LogInfo($"Harmony patched MazeStateService..ctor({parms.Length} args)");
-                }
-                catch (Exception ex)
-                {
-                    LogSource?.LogWarning($"Failed to Harmony patch MazeStateService..ctor({parms.Length} args): {ex.Message}");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            LogSource?.LogWarning("Failed to enumerate MazeStateService constructors: " + ex.Message);
-        }
 
         string[] methodNames = { "Initialize", "GetState", "Publish", "PostStart" };
         for (int i = 0; i < methodNames.Length; i++)
@@ -837,13 +814,36 @@ public class BridgeBehaviour : MonoBehaviour
         }
     }
 
+    private static bool IsBoxedNonNullable(IntPtr ptr, out IntPtr unboxed)
+    {
+        unboxed = IntPtr.Zero;
+        if (ptr == IntPtr.Zero)
+            return false;
+        IntPtr klass = IL2CPP.il2cpp_object_get_class(ptr);
+        if (klass == IntPtr.Zero)
+            return false;
+        IntPtr namePtr = IL2CPP.il2cpp_class_get_name(klass);
+        string kName = namePtr != IntPtr.Zero ? Marshal.PtrToStringAnsi(namePtr) : null;
+        if (string.IsNullOrEmpty(kName) || kName.StartsWith("Nullable", StringComparison.Ordinal))
+            return false;
+        unboxed = IL2CPP.il2cpp_object_unbox(ptr);
+        return unboxed != IntPtr.Zero;
+    }
+
     private static bool TryGetNullableInt(Func<Il2CppSystem.Nullable<int>> getter, out int value)
     {
         value = default;
         try
         {
             var n = getter();
-            if (n != null && n.HasValue)
+            if (n == null || n.Pointer == IntPtr.Zero)
+                return false;
+            if (IsBoxedNonNullable(n.Pointer, out var unboxed))
+            {
+                value = Marshal.ReadInt32(unboxed);
+                return true;
+            }
+            if (n.HasValue)
             {
                 value = n.Value;
                 return true;
@@ -859,7 +859,14 @@ public class BridgeBehaviour : MonoBehaviour
         try
         {
             var n = getter();
-            if (n != null && n.HasValue)
+            if (n == null || n.Pointer == IntPtr.Zero)
+                return false;
+            if (IsBoxedNonNullable(n.Pointer, out var unboxed))
+            {
+                value = Marshal.ReadInt64(unboxed);
+                return true;
+            }
+            if (n.HasValue)
             {
                 value = n.Value;
                 return true;
@@ -875,7 +882,37 @@ public class BridgeBehaviour : MonoBehaviour
         try
         {
             var n = getter();
-            if (n != null && n.HasValue)
+            if (n == null || n.Pointer == IntPtr.Zero)
+                return false;
+            if (IsBoxedNonNullable(n.Pointer, out var unboxed))
+            {
+                value = (CharacterAttributes)Marshal.ReadInt32(unboxed);
+                return true;
+            }
+            if (n.HasValue)
+            {
+                value = n.Value;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryGetNullableCharType(Func<Il2CppSystem.Nullable<CharacterTypes>> getter, out CharacterTypes value)
+    {
+        value = default;
+        try
+        {
+            var n = getter();
+            if (n == null || n.Pointer == IntPtr.Zero)
+                return false;
+            if (IsBoxedNonNullable(n.Pointer, out var unboxed))
+            {
+                value = (CharacterTypes)Marshal.ReadInt32(unboxed);
+                return true;
+            }
+            if (n.HasValue)
             {
                 value = n.Value;
                 return true;
@@ -1309,8 +1346,8 @@ public class BridgeBehaviour : MonoBehaviour
                                             kind = "daily";
                                             if (db != null && db.ItemsMaster != null && db.ItemsMaster.Contains(itemOpt.ItemMasterId))
                                                 optName = db.ItemsMaster[itemOpt.ItemMasterId]?.Name ?? "";
-                                            if (itemOpt.DailyLimitGroupId != null && itemOpt.DailyLimitGroupId.HasValue
-                                                && limitByGroup.TryGetValue(itemOpt.DailyLimitGroupId.Value, out int rem))
+                                            if (TryGetNullableLong(() => itemOpt.DailyLimitGroupId, out long dlgId)
+                                                && limitByGroup.TryGetValue(dlgId, out int rem))
                                             {
                                                 remLim = rem;
                                             }
@@ -1369,16 +1406,16 @@ public class BridgeBehaviour : MonoBehaviour
                                                     if (bm != null)
                                                     {
                                                         optName = bm.Name ?? "";
-                                                        if (bm.CharacterType != null && bm.CharacterType.HasValue)
-                                                            subTab = bm.CharacterType.Value.ToString();
+                                                        if (TryGetNullableCharType(() => bm.CharacterType, out CharacterTypes bmCt))
+                                                            subTab = bmCt.ToString();
                                                     }
                                                 }
                                                 if (maxLv <= 0 || curLv < maxLv)
                                                 {
                                                     if (mzOpt.Costs != null && mzOpt.Costs.Length > 0 && mzOpt.Costs[0] > 0)
                                                         optCost = mzOpt.Costs[0];
-                                                    else if (mzOpt.FixedCost != null && mzOpt.FixedCost.HasValue && mzOpt.FixedCost.Value > 0)
-                                                        optCost = mzOpt.FixedCost.Value;
+                                                    else if (TryGetNullableInt(() => mzOpt.FixedCost, out int fixedCost) && fixedCost > 0)
+                                                        optCost = fixedCost;
                                                 }
                                             }
                                         }
@@ -1887,14 +1924,14 @@ public class BridgeBehaviour : MonoBehaviour
                         if (recvAt >= bestAt)
                         {
                             bestAt = recvAt;
-                            exFirstDifficultSeq = (tdr.FirstDifficultSequence != null && tdr.FirstDifficultSequence.HasValue)
-                                ? tdr.FirstDifficultSequence.Value
+                            exFirstDifficultSeq = TryGetNullableInt(() => tdr.FirstDifficultSequence, out int fds)
+                                ? fds
                                 : (int?)null;
                         }
                     }
-                    else if (!exFirstDifficultSeq.HasValue && tdr.FirstDifficultSequence != null && tdr.FirstDifficultSequence.HasValue)
+                    else if (!exFirstDifficultSeq.HasValue && TryGetNullableInt(() => tdr.FirstDifficultSequence, out int fds))
                     {
-                        exFirstDifficultSeq = tdr.FirstDifficultSequence.Value;
+                        exFirstDifficultSeq = fds;
                     }
                 }
             }
