@@ -212,10 +212,28 @@ class ExercisesRunner:
         ui_key: str,
         fallback: tuple[int, int],
     ) -> str | None:
-        """Click a UI-graph node if available else `fallback`; return source tag or None."""
+        """Click a UI-graph node via `click_button` when available else `fallback`."""
         ui_pt = self._ui_btn(ui_key)
+        btn_path = (
+            self._tick_ui_match.button_paths.get(ui_key)
+            if self._tick_ui_match is not None
+            else None
+        )
+        target_pt = ui_pt or fallback
+        if btn_path and hasattr(self.input_ctrl, "click_button"):
+            try:
+                clicked = bool(
+                    self.input_ctrl.click_button(btn_path, target_pt, client_size)
+                )
+            except OSError as exc:
+                self.logger.debug(
+                    f"Button click for {btn_path!r} failed: {exc!r} -> retrying next poll"
+                )
+                return None
+            return "UI" if clicked else None
+
         src = "UI" if ui_pt is not None else "OCR"
-        if not self._click(hwnd, ui_pt or fallback, client_size):
+        if not self._click(hwnd, target_pt, client_size):
             return None
         return src
 
@@ -284,7 +302,6 @@ class ExercisesRunner:
         self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]
     ) -> str:
         hdr_lower = obs.header_text.lower()
-        ui_close_pt = self._ui_btn("popup_close")
         use_ok_center = any(
             kw in hdr_lower
             for kw in (
@@ -297,9 +314,9 @@ class ExercisesRunner:
                 "reward",
             )
         )
-        target = ui_close_pt or (PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X)
-        btn_src = "UI" if ui_close_pt is not None else "OCR"
-        if not self._click(hwnd, target, client_size):
+        fallback = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
+        btn_src = self._click_node(hwnd, client_size, "popup_close", fallback)
+        if btn_src is None:
             return "WAIT"
         self.logger.status(
             f"[Exercises #{self.run_num} | Nav] [{btn_src}] Dismissed popup ({obs.header_text or 'promo'})"
@@ -345,17 +362,35 @@ class ExercisesRunner:
         return "Nav -> Quest tab"
 
     def _handle_exercises(
-        self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int]
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        def _resolve_bgr() -> np.ndarray | None:
+            nonlocal bgr
+            if bgr is None and get_bgr is not None:
+                bgr = get_bgr()
+            return bgr
+
         attempts_left, att_src = self._exercises_attempts_left()
         ready_pt = self._ui_btn("exercises_ready")
         if self.cfg.exercises.stop_on_zero_attempts:
             if _is_real_int(attempts_left):
                 out_of_attempts = attempts_left <= 0
             else:
+                frame_bgr = _resolve_bgr()
+                if frame_bgr is None:
+                    return "WAIT"
                 att_src = "OCR"
-                attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
-                out_of_attempts = self._is_zero_attempts_ocr(bgr, attempts_text, ready_pt)
+                attempts_text = self.ocr.read_text(
+                    crop_canonical(frame_bgr, SIM_ATTEMPTS_BOX)
+                ).lower()
+                out_of_attempts = self._is_zero_attempts_ocr(
+                    frame_bgr, attempts_text, ready_pt
+                )
             if out_of_attempts:
                 self.logger.status(
                     f"[Exercises #{self.run_num}] [{att_src}] 0 attempts left -> stopping cleanly"
@@ -365,15 +400,19 @@ class ExercisesRunner:
 
         target_diff = self.cfg.exercises.difficulty.strip().lower()
         if target_diff != "highest":
-            diff_ocr = self.ocr.read_text(
-                crop_canonical(bgr, _EXERCISES_DIFFICULTY_BOX)
-            ).lower()
             ui_texts = (
                 self._tick_ui_match.raw_by_text.keys()
                 if self._tick_ui_match is not None
                 else ()
             )
-            matched = target_diff in diff_ocr or any(target_diff in t for t in ui_texts)
+            matched = any(target_diff in t for t in ui_texts)
+            if not matched:
+                frame_bgr = _resolve_bgr()
+                if frame_bgr is not None:
+                    diff_ocr = self.ocr.read_text(
+                        crop_canonical(frame_bgr, _EXERCISES_DIFFICULTY_BOX)
+                    ).lower()
+                    matched = target_diff in diff_ocr
             if not matched:
                 if self._difficulty_cycle_steps < _MAX_DIFFICULTY_CYCLE_STEPS:
                     arrow_src = self._click_node(
@@ -417,49 +456,77 @@ class ExercisesRunner:
         return "Exercises -> Ready"
 
     def _handle_quest_prep(
-        self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int]
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
-        feat_title = self.ocr.read_text(
-            crop_canonical(bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX)
-        ).lower()
-        if "feature unlocked" in feat_title:
-            src = self._click_node(hwnd, client_size, "popup_close", SIM_FEATURE_UNLOCKED_CLOSE_PT)
-            if src is None:
-                return "WAIT"
-            self.logger.status(
-                f"[Exercises #{self.run_num}] [{src}] Closing Feature Unlocked modal"
-            )
-            return "Quest Prep -> close Feature Unlocked"
+        def _resolve_bgr() -> np.ndarray | None:
+            nonlocal bgr
+            if bgr is None and get_bgr is not None:
+                bgr = get_bgr()
+            return bgr
 
-        ui_auto_form_open = (
-            self._ui_btn("auto_attack") is not None or self._ui_btn("auto_cancel") is not None
-        )
-        auto_title = self.ocr.read_text(crop_canonical(bgr, SIM_AUTO_FORM_TITLE_BOX)).lower()
-        if ui_auto_form_open or "auto-formation" in auto_title or "auto formation" in auto_title:
-            choice = self.cfg.exercises.auto_formation
-            if choice not in _AUTO_FORMATION_POINTS and self._empty_team_auto_pending:
-                choice = "balance"
-            if choice in _AUTO_FORMATION_POINTS:
-                mem_crop = crop_canonical(bgr, SIM_AUTO_FORM_MEMORY_BOX)
-                dark_frac = float(
-                    (
-                        (mem_crop[:, :, 0] < 200)
-                        & (mem_crop[:, :, 1] < 200)
-                        & (mem_crop[:, :, 2] < 200)
-                    ).mean()
-                )
-                is_checked = dark_frac >= 0.03
-                if is_checked != self.cfg.exercises.equip_memory:
+        if self._tick_ui_match is None:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is not None:
+                feat_title = self.ocr.read_text(
+                    crop_canonical(frame_bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX)
+                ).lower()
+                if "feature unlocked" in feat_title:
                     src = self._click_node(
-                        hwnd, client_size, "auto_memory_checkbox", SIM_AUTO_FORM_MEMORY_PT
+                        hwnd, client_size, "popup_close", SIM_FEATURE_UNLOCKED_CLOSE_PT
                     )
                     if src is None:
                         return "WAIT"
                     self.logger.status(
-                        f"[Exercises #{self.run_num}] [{src}] "
-                        f"Toggling Equip Memory -> {self.cfg.exercises.equip_memory}"
+                        f"[Exercises #{self.run_num}] [{src}] Closing Feature Unlocked modal"
                     )
-                    return "Auto-formation -> toggle Equip Memory"
+                    return "Quest Prep -> close Feature Unlocked"
+
+        ui_auto_form_open = (
+            self._ui_btn("auto_attack") is not None or self._ui_btn("auto_cancel") is not None
+        )
+        is_auto_form_open = ui_auto_form_open
+        if not is_auto_form_open and self._tick_ui_match is None:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is not None:
+                auto_title = self.ocr.read_text(
+                    crop_canonical(frame_bgr, SIM_AUTO_FORM_TITLE_BOX)
+                ).lower()
+                is_auto_form_open = (
+                    "auto-formation" in auto_title or "auto formation" in auto_title
+                )
+
+        if is_auto_form_open:
+            choice = self.cfg.exercises.auto_formation
+            if choice not in _AUTO_FORMATION_POINTS and self._empty_team_auto_pending:
+                choice = "balance"
+            if choice in _AUTO_FORMATION_POINTS:
+                frame_bgr = _resolve_bgr()
+                if frame_bgr is not None:
+                    mem_crop = crop_canonical(frame_bgr, SIM_AUTO_FORM_MEMORY_BOX)
+                    dark_frac = float(
+                        (
+                            (mem_crop[:, :, 0] < 200)
+                            & (mem_crop[:, :, 1] < 200)
+                            & (mem_crop[:, :, 2] < 200)
+                        ).mean()
+                    )
+                    is_checked = dark_frac >= 0.03
+                    if is_checked != self.cfg.exercises.equip_memory:
+                        src = self._click_node(
+                            hwnd, client_size, "auto_memory_checkbox", SIM_AUTO_FORM_MEMORY_PT
+                        )
+                        if src is None:
+                            return "WAIT"
+                        self.logger.status(
+                            f"[Exercises #{self.run_num}] [{src}] "
+                            f"Toggling Equip Memory -> {self.cfg.exercises.equip_memory}"
+                        )
+                        return "Auto-formation -> toggle Equip Memory"
                 src = self._click_node(
                     hwnd, client_size, f"auto_{choice}", _AUTO_FORMATION_POINTS[choice]
                 )
@@ -478,8 +545,17 @@ class ExercisesRunner:
             self.logger.status(f"[Exercises #{self.run_num}] [{src}] Auto-formation -> Cancel")
             return "Auto-formation -> Cancel"
 
-        deploy_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
-        is_empty_team = deploy_color != "pink"
+        if self._tick_ui_match is not None and self._ui_btn("sim_deploy") is not None:
+            is_empty_team = False
+        elif self._tick_ui_match is not None and self._ui_btn("sim_auto") is not None:
+            is_empty_team = True
+        else:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is None:
+                return "WAIT"
+            deploy_color = classify_button_color(frame_bgr, SIM_READY_BTN_BOX)
+            is_empty_team = deploy_color != "pink"
+
         if (
             self.cfg.exercises.auto_formation != "none" or is_empty_team
         ) and not self._auto_form_done:
@@ -505,7 +581,13 @@ class ExercisesRunner:
         return "Quest Prep -> Deploy"
 
     def _handle_combat(
-        self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int], now: float
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        now: float,
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         if not self.cfg.exercises.auto_skip:
             if not self._combat_wait_logged:
@@ -542,7 +624,11 @@ class ExercisesRunner:
             return "WAIT"
 
         ui_skip_pt = self._ui_btn("skip")
-        if has_skip_button(bgr) or ui_skip_pt is not None:
+        skip_visible = ui_skip_pt is not None
+        if not skip_visible:
+            frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+            skip_visible = frame_bgr is not None and has_skip_button(frame_bgr)
+        if skip_visible:
             src = self._click_node(hwnd, client_size, "skip", COMBAT_SKIP_BOX.center)
             if src is None:
                 return "WAIT"
@@ -603,9 +689,7 @@ class ExercisesRunner:
         )
         return "Defeat -> retry"
 
-    def _poll_bridge_context(
-        self, obs: ScreenObservation
-    ) -> ScreenObservation:
+    def _fetch_bridge_state_and_ui(self) -> None:
         self._tick_live_state = None
         self._tick_ui_payload = None
         self._tick_ui_match = None
@@ -626,66 +710,70 @@ class ExercisesRunner:
                     self._tick_ui_match = resolve_ui_graph(
                         ui_payload, self._tick_live_state
                     )
-                if (
-                    self._tick_ui_match is not None
-                    and self._tick_ui_match.state == ScreenState.PROMO_POPUP
-                    and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
-                ):
-                    return ScreenObservation(
-                        state=ScreenState.PROMO_POPUP,
-                        area=obs.area,
-                        progress=obs.progress,
-                        ore=obs.ore,
-                        header_text="UI Modal",
-                    )
-                if (
-                    self._tick_ui_match is not None
-                    and obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
-                    and self._tick_ui_match.state is not None
-                ):
-                    active_hdr = (
-                        "UI Modal"
-                        if self._tick_ui_match.state == ScreenState.PROMO_POPUP
-                        else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
-                    )
-                    return ScreenObservation(
-                        state=self._tick_ui_match.state,
-                        area=obs.area,
-                        progress=obs.progress,
-                        ore=obs.ore,
-                        header_text=active_hdr,
-                    )
-                if (
-                    self._tick_ui_match is not None
-                    and obs.state == ScreenState.OUTSIDE_MAZE
-                    and self._tick_ui_match.state
-                    in (
-                        ScreenState.EXERCISES,
-                        ScreenState.QUEST_PREP,
-                        ScreenState.COMBAT,
-                        ScreenState.OUTSIDE_MAZE,
-                    )
-                ):
-                    active_hdr = (
-                        obs.header_text
-                        if self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
-                        and obs.header_text
-                        else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
-                    )
-                    return ScreenObservation(
-                        state=self._tick_ui_match.state,
-                        area=obs.area,
-                        progress=obs.progress,
-                        ore=obs.ore,
-                        header_text=active_hdr,
-                    )
             except Exception:
                 self._tick_ui_payload = None
                 self._tick_ui_match = None
+
+    def _apply_bridge_overrides(self, obs: ScreenObservation) -> ScreenObservation:
+        if self._tick_ui_match is None or self._tick_ui_match.state is None:
+            return obs
+        if (
+            self._tick_ui_match.state == ScreenState.PROMO_POPUP
+            and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
+        ):
+            return ScreenObservation(
+                state=ScreenState.PROMO_POPUP,
+                area=obs.area,
+                progress=obs.progress,
+                ore=obs.ore,
+                header_text="UI Modal",
+            )
+        if obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION):
+            active_hdr = (
+                "UI Modal"
+                if self._tick_ui_match.state == ScreenState.PROMO_POPUP
+                else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
+            )
+            return ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=obs.area,
+                progress=obs.progress,
+                ore=obs.ore,
+                header_text=active_hdr,
+            )
+        if (
+            obs.state == ScreenState.OUTSIDE_MAZE
+            and self._tick_ui_match.state
+            in (
+                ScreenState.EXERCISES,
+                ScreenState.QUEST_PREP,
+                ScreenState.COMBAT,
+                ScreenState.OUTSIDE_MAZE,
+            )
+        ):
+            active_hdr = (
+                obs.header_text
+                if self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                and obs.header_text
+                else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
+            )
+            return ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=obs.area,
+                progress=obs.progress,
+                ore=obs.ore,
+                header_text=active_hdr,
+            )
         return obs
 
+    def _poll_bridge_context(
+        self, obs: ScreenObservation
+    ) -> ScreenObservation:
+        self._fetch_bridge_state_and_ui()
+        return self._apply_bridge_overrides(obs)
+
     def step_once(self) -> str:
-        """Execute a single capture -> classify -> act cycle."""
+        """Execute a single Bridge-first (or lazy capture -> classify) -> act cycle."""
         if self.stopped:
             return "STOP"
 
@@ -703,26 +791,85 @@ class ExercisesRunner:
                 return "STOP"
             return "WAIT"
 
-        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
-        if rgb_img is None:
-            if self._check_stall(now, None, "capture_failed"):
-                return "STOP"
-            return "WAIT"
+        self._fetch_bridge_state_and_ui()
 
-        client_size = (
-            info.client_size
-            if info.client_size[0] > 0 and info.client_size[1] > 0
-            else (rgb_img.width, rgb_img.height)
-        )
-        bgr = pil_to_bgr(rgb_img)
-        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
-        obs = self._poll_bridge_context(obs)
+        rgb_img: Image.Image | None = None
+        bgr: np.ndarray | None = None
+        frame_attempted = False
+
+        def _ensure_frame() -> tuple[Image.Image | None, np.ndarray | None]:
+            nonlocal rgb_img, bgr, frame_attempted
+            if frame_attempted:
+                return rgb_img, bgr
+            frame_attempted = True
+            rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+            if rgb_img is not None:
+                bgr = pil_to_bgr(rgb_img)
+            return rgb_img, bgr
+
+        def _ensure_bgr() -> np.ndarray | None:
+            _, frame_bgr = _ensure_frame()
+            return frame_bgr
+
+        if info.client_size[0] > 0 and info.client_size[1] > 0:
+            client_size = info.client_size
+        else:
+            sw = (self._tick_ui_payload or {}).get("screen_width") or (
+                self._tick_ui_payload or {}
+            ).get("width")
+            sh = (self._tick_ui_payload or {}).get("screen_height") or (
+                self._tick_ui_payload or {}
+            ).get("height")
+            if _is_real_int(sw) and _is_real_int(sh) and sw > 0 and sh > 0:
+                client_size = (sw, sh)
+            else:
+                cap_img, _ = _ensure_frame()
+                if cap_img is None:
+                    if self._check_stall(now, None, "capture_failed"):
+                        return "STOP"
+                    return "WAIT"
+                client_size = (cap_img.width, cap_img.height)
+
+        if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
+            if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
+                active_hdr = "UI Modal"
+            elif (
+                self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                and (
+                    self._ui_btn("quest_exercises") is not None
+                    or self._ui_btn("quest_extracurricular") is not None
+                    or self._ui_btn("simulate_battle") is not None
+                    or self._ui_btn("maze_dive") is not None
+                )
+            ):
+                active_hdr = "QuestTop"
+            else:
+                active_hdr = str(
+                    (self._tick_ui_payload or {}).get("active_screen") or "UI Graph"
+                )
+            obs = ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=None,
+                progress=None,
+                ore=None,
+                header_text=active_hdr,
+            )
+        else:
+            cap_img, cap_bgr = _ensure_frame()
+            if cap_img is None or cap_bgr is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
+            obs = self._apply_bridge_overrides(obs)
+
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:
             return "WAIT"
 
-        self._prev_bgr = bgr
+        if bgr is not None:
+            self._prev_bgr = bgr
 
         if obs.state == ScreenState.UNKNOWN:
             self._update_panel(obs.state.value)
@@ -755,19 +902,24 @@ class ExercisesRunner:
                 obs, info.hwnd, client_size
             ),
             ScreenState.EXERCISES: lambda: self._handle_exercises(
-                bgr, info.hwnd, client_size
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
             ),
             ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(
-                bgr, info.hwnd, client_size
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
             ),
             ScreenState.COMBAT: lambda: self._handle_combat(
-                bgr, info.hwnd, client_size, now
+                bgr, info.hwnd, client_size, now, get_bgr=_ensure_bgr
             ),
             ScreenState.VICTORY: lambda: self._handle_victory(info.hwnd, client_size),
             ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
         }
         handler = handlers.get(obs.state)
         if handler is None:
+            if (
+                self.unknown_since is not None
+                and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+            ):
+                _ensure_frame()
             if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
                 return "STOP"
             return "WAIT"
@@ -786,13 +938,20 @@ class ExercisesRunner:
             self._same_action_count = 1
 
         if self._same_action_count >= _STUCK_REPEAT_LIMIT:
-            stall_path = self.logger.save_stall_frame(
-                rgb_img, f"exercises_stuck_{obs.state.value.lower()}"
-            )
-            self.logger.status(
-                f"[Exercises #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
-                f"{_STUCK_REPEAT_LIMIT}x (saved {stall_path.name}) -> stopping"
-            )
+            stall_img, _ = _ensure_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(
+                    stall_img, f"exercises_stuck_{obs.state.value.lower()}"
+                )
+                self.logger.status(
+                    f"[Exercises #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"{_STUCK_REPEAT_LIMIT}x (saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Exercises #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"{_STUCK_REPEAT_LIMIT}x -> stopping"
+                )
             self.stopped = True
             return "STOP"
         return action_result

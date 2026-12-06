@@ -223,10 +223,28 @@ class ExtracurricularRunner:
         ui_key: str,
         fallback: tuple[int, int],
     ) -> str | None:
-        """Click a UI-graph node if available else `fallback`; return source tag or None."""
+        """Click a UI-graph node via `click_button` if available else `fallback`."""
         ui_pt = self._ui_btn(ui_key)
+        btn_path = (
+            self._tick_ui_match.button_paths.get(ui_key)
+            if self._tick_ui_match is not None
+            else None
+        )
+        target_pt = ui_pt or fallback
+        if btn_path and hasattr(self.input_ctrl, "click_button"):
+            try:
+                clicked = bool(
+                    self.input_ctrl.click_button(btn_path, target_pt, client_size)
+                )
+            except OSError as exc:
+                self.logger.debug(
+                    f"Button click for {btn_path!r} failed: {exc!r} -> retrying next poll"
+                )
+                return None
+            return "UI" if clicked else None
+
         src = "UI" if ui_pt is not None else "OCR"
-        if not self._click(hwnd, ui_pt or fallback, client_size):
+        if not self._click(hwnd, target_pt, client_size):
             return None
         return src
 
@@ -268,7 +286,6 @@ class ExtracurricularRunner:
         self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]
     ) -> str:
         hdr_lower = obs.header_text.lower()
-        ui_close_pt = self._ui_btn("popup_close")
         use_ok_center = any(
             kw in hdr_lower
             for kw in (
@@ -281,9 +298,9 @@ class ExtracurricularRunner:
                 "reward",
             )
         )
-        target = ui_close_pt or (PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X)
-        btn_src = "UI" if ui_close_pt is not None else "OCR"
-        if not self._click(hwnd, target, client_size):
+        fallback = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
+        btn_src = self._click_node(hwnd, client_size, "popup_close", fallback)
+        if btn_src is None:
             return "WAIT"
         self.logger.status(
             f"[Activities | Nav] [{btn_src}] Dismissed popup ({obs.header_text or 'promo'})"
@@ -314,6 +331,7 @@ class ExtracurricularRunner:
             self._ui_btn("quest_extracurricular") is not None
             or self._ui_btn("quest_exercises") is not None
             or self._ui_btn("simulate_battle") is not None
+            or self._ui_btn("maze_dive") is not None
             or "quest" in obs.header_text.lower()
             or self._active_ui_screen() == "questtop"
         )
@@ -542,19 +560,6 @@ class ExtracurricularRunner:
                 return "STOP"
             return "WAIT"
 
-        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
-        if rgb_img is None:
-            if self._check_stall(now, None, "capture_failed"):
-                return "STOP"
-            return "WAIT"
-
-        client_size = (
-            info.client_size
-            if info.client_size[0] > 0 and info.client_size[1] > 0
-            else (rgb_img.width, rgb_img.height)
-        )
-        bgr = pil_to_bgr(rgb_img)
-        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
         self._tick_live_state = None
         self._tick_ui_payload = None
         self._tick_ui_match = None
@@ -574,78 +579,88 @@ class ExtracurricularRunner:
                     self._tick_ui_match = resolve_ui_graph(
                         ui_payload, self._tick_live_state
                     )
-                if (
-                    self._tick_ui_match is not None
-                    and self._tick_ui_match.state == ScreenState.PROMO_POPUP
-                    and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
-                ):
-                    obs = ScreenObservation(
-                        state=ScreenState.PROMO_POPUP,
-                        area=obs.area,
-                        progress=obs.progress,
-                        ore=obs.ore,
-                        header_text="UI Modal",
-                    )
-                elif (
-                    self._tick_ui_match is not None
-                    and self._tick_ui_match.state is not None
-                    and (
-                        obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
-                        or (
-                            obs.state == ScreenState.OUTSIDE_MAZE
-                            and self._tick_ui_match.state
-                            in (
-                                ScreenState.EXTRACURRICULAR,
-                                ScreenState.IDLE_ACTIVITY,
-                                ScreenState.OUTSIDE_MAZE,
-                            )
-                        )
-                    )
-                ):
-                    if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
-                        active_hdr = "UI Modal"
-                    elif (
-                        obs.state == ScreenState.OUTSIDE_MAZE
-                        and self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
-                        and obs.header_text
-                    ):
-                        active_hdr = obs.header_text
-                    else:
-                        raw_screen = str(
-                            (self._tick_ui_payload or {}).get("active_screen") or "UI Graph"
-                        )
-                        if (
-                            self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
-                            and (
-                                self._ui_btn("quest_extracurricular") is not None
-                                or self._ui_btn("quest_exercises") is not None
-                                or self._ui_btn("simulate_battle") is not None
-                            )
-                        ):
-                            active_hdr = "QuestTop"
-                        elif (
-                            raw_screen.strip().lower() == "home"
-                            and self._ui_btn("home_idle_activity") is None
-                        ):
-                            active_hdr = "UI Graph"
-                        else:
-                            active_hdr = raw_screen
-                    obs = ScreenObservation(
-                        state=self._tick_ui_match.state,
-                        area=obs.area,
-                        progress=obs.progress,
-                        ore=obs.ore,
-                        header_text=active_hdr,
-                    )
             except Exception:
                 self._tick_ui_payload = None
                 self._tick_ui_match = None
+
+        rgb_img: Image.Image | None = None
+        bgr: np.ndarray | None = None
+        frame_attempted = False
+
+        def _ensure_frame() -> tuple[Image.Image | None, np.ndarray | None]:
+            nonlocal rgb_img, bgr, frame_attempted
+            if frame_attempted:
+                return rgb_img, bgr
+            frame_attempted = True
+            rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+            if rgb_img is not None:
+                bgr = pil_to_bgr(rgb_img)
+            return rgb_img, bgr
+
+        if info.client_size[0] > 0 and info.client_size[1] > 0:
+            client_size = info.client_size
+        else:
+            sw = (self._tick_ui_payload or {}).get("screen_width") or (
+                self._tick_ui_payload or {}
+            ).get("width")
+            sh = (self._tick_ui_payload or {}).get("screen_height") or (
+                self._tick_ui_payload or {}
+            ).get("height")
+            if _is_real_int(sw) and _is_real_int(sh) and sw > 0 and sh > 0:
+                client_size = (sw, sh)
+            else:
+                cap_img, _ = _ensure_frame()
+                if cap_img is None:
+                    if self._check_stall(now, None, "capture_failed"):
+                        return "STOP"
+                    return "WAIT"
+                client_size = (cap_img.width, cap_img.height)
+
+        if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
+            if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
+                active_hdr = "UI Modal"
+            else:
+                raw_screen = str(
+                    (self._tick_ui_payload or {}).get("active_screen") or "UI Graph"
+                )
+                if (
+                    self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                    and (
+                        self._ui_btn("quest_extracurricular") is not None
+                        or self._ui_btn("quest_exercises") is not None
+                        or self._ui_btn("simulate_battle") is not None
+                        or self._ui_btn("maze_dive") is not None
+                    )
+                ):
+                    active_hdr = "QuestTop"
+                elif (
+                    raw_screen.strip().lower() == "home"
+                    and self._ui_btn("home_idle_activity") is None
+                ):
+                    active_hdr = "UI Graph"
+                else:
+                    active_hdr = raw_screen
+            obs = ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=None,
+                progress=None,
+                ore=None,
+                header_text=active_hdr,
+            )
+        else:
+            cap_img, cap_bgr = _ensure_frame()
+            if cap_img is None or cap_bgr is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
 
         self.last_state = obs.state
         if obs.state == ScreenState.TRANSITION:
             return "WAIT"
 
-        self._prev_bgr = bgr
+        if bgr is not None:
+            self._prev_bgr = bgr
 
         if obs.state == ScreenState.UNKNOWN:
             self._update_panel(obs.state.value)
@@ -681,6 +696,11 @@ class ExtracurricularRunner:
         }
         handler = handlers.get(obs.state)
         if handler is None:
+            if (
+                self.unknown_since is not None
+                and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+            ):
+                _ensure_frame()
             if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
                 return "STOP"
             return "WAIT"
@@ -699,13 +719,20 @@ class ExtracurricularRunner:
             self._same_action_count = 1
 
         if self._same_action_count >= _STUCK_REPEAT_LIMIT:
-            stall_path = self.logger.save_stall_frame(
-                rgb_img, f"activities_stuck_{obs.state.value.lower()}"
-            )
-            self.logger.status(
-                f"[Activities] Stuck repeating {obs.state.value} ({action_result}) "
-                f"{_STUCK_REPEAT_LIMIT}x (saved {stall_path.name}) -> stopping"
-            )
+            stall_img, _ = _ensure_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(
+                    stall_img, f"activities_stuck_{obs.state.value.lower()}"
+                )
+                self.logger.status(
+                    f"[Activities] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"{_STUCK_REPEAT_LIMIT}x (saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Activities] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"{_STUCK_REPEAT_LIMIT}x -> stopping"
+                )
             self.stopped = True
             return "STOP"
         return action_result

@@ -125,6 +125,7 @@ class SimulationRunner:
         self._last_skip_click_at: float | None = None
         self._last_battle_at: float | None = None
         self._tick_live_state: dict[str, Any] | None = None
+        self._tick_ui_payload: dict[str, Any] | None = None
         self._tick_ui_match: UiNodeMatch | None = None
         self._stage_source: str = "OCR"
         self._hub_unopened_tower: str | None = None
@@ -246,6 +247,38 @@ class SimulationRunner:
             return False
         return bool(clicked)
 
+    def _click_node(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+        ui_key: str,
+        fallback: tuple[int, int],
+    ) -> str | None:
+        """Click a UI-graph node via `click_button` when available else `fallback`."""
+        ui_pt = self._ui_btn(ui_key)
+        btn_path = (
+            self._tick_ui_match.button_paths.get(ui_key)
+            if self._tick_ui_match is not None
+            else None
+        )
+        target_pt = ui_pt or fallback
+        if btn_path and hasattr(self.input_ctrl, "click_button"):
+            try:
+                clicked = bool(
+                    self.input_ctrl.click_button(btn_path, target_pt, client_size)
+                )
+            except OSError as exc:
+                self.logger.debug(
+                    f"Button click for {btn_path!r} failed: {exc!r} -> retrying next poll"
+                )
+                return None
+            return "UI" if clicked else None
+
+        src = "UI" if ui_pt is not None else "OCR"
+        if not self._click(hwnd, target_pt, client_size):
+            return None
+        return src
+
     def _check_stall(self, now: float, rgb_img: Image.Image | None, reason: str) -> bool:
         if self.unknown_since is None:
             self.unknown_since = now
@@ -292,7 +325,6 @@ class SimulationRunner:
 
     def _handle_promo(self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]) -> str:
         hdr_lower = obs.header_text.lower()
-        ui_close_pt = self._ui_btn("popup_close")
         use_ok_center = (
             "announcement" in hdr_lower
             or "level up" in hdr_lower
@@ -300,9 +332,9 @@ class SimulationRunner:
             or "info" in hdr_lower
             or "ui modal" in hdr_lower
         )
-        target = ui_close_pt or (PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X)
-        btn_src = "UI" if ui_close_pt is not None else "OCR"
-        if not self._click(hwnd, target, client_size):
+        fallback = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
+        btn_src = self._click_node(hwnd, client_size, "popup_close", fallback)
+        if btn_src is None:
             return "WAIT"
         self.logger.status(
             f"[Sim #{self.run_num} | Nav] [{btn_src}] Dismissed popup ({obs.header_text or 'promo'})"
@@ -315,21 +347,22 @@ class SimulationRunner:
         self._hub_unopened_tower = None
         self._hub_unopened_clicks = 0
         if "quest" in obs.header_text.lower() or self._ui_btn("simulate_battle") is not None:
-            sim_btn = self._ui_btn("simulate_battle") or (
+            raw_sim = (
                 self._tick_ui_match.raw_by_text.get("simulate battle")
                 if self._tick_ui_match is not None
                 else None
             )
-            btn_src = "UI" if sim_btn is not None else "OCR"
-            if not self._click(hwnd, sim_btn or QUEST_SIMULATE_BATTLE_PT, client_size):
+            btn_src = self._click_node(
+                hwnd, client_size, "simulate_battle", raw_sim or QUEST_SIMULATE_BATTLE_PT
+            )
+            if btn_src is None:
                 return "WAIT"
             self.logger.status(
                 f"[Sim #{self.run_num} | Nav] [{btn_src}] Quest hub -> clicking SIMULATE BATTLE"
             )
             return "Nav -> SIMULATE BATTLE"
-        quest_pt = self._ui_btn("quest_tab")
-        btn_src = "UI" if quest_pt is not None else "OCR"
-        if not self._click(hwnd, quest_pt or BOTTOM_NAV_QUEST_PT, client_size):
+        btn_src = self._click_node(hwnd, client_size, "quest_tab", BOTTOM_NAV_QUEST_PT)
+        if btn_src is None:
             return "WAIT"
         self.logger.status(
             f"[Sim #{self.run_num} | Nav] [{btn_src}] Outside ({obs.header_text or '?'}) -> clicking Quest tab"
@@ -390,10 +423,13 @@ class SimulationRunner:
             self.current_stage = live_stage
             self._stage_source = stage_src
 
-        ui_pt = self._ui_btn(f"sim_tower_{self.active_tower}")
-        pt = ui_pt or _TOWER_POINTS[self.active_tower]
-        btn_src = "UI" if ui_pt is not None else "OCR"
-        if not self._click(hwnd, pt, client_size):
+        btn_src = self._click_node(
+            hwnd,
+            client_size,
+            f"sim_tower_{self.active_tower}",
+            _TOWER_POINTS[self.active_tower],
+        )
+        if btn_src is None:
             return "WAIT"
         stage_note = f" (Stage {live_stage})" if live_stage is not None else ""
         src_tag = f"{stage_src}/{btn_src}" if live_stage is not None else btn_src
@@ -405,17 +441,18 @@ class SimulationRunner:
     def _handle_sim_stage(
         self,
         obs: ScreenObservation,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         self._hub_unopened_tower = None
         self._hub_unopened_clicks = 0
-        back_pt = self._ui_btn("back")
-        back_src = "UI" if back_pt is not None else "OCR"
 
         if self._pending_tower_switch:
-            if not self._click(hwnd, back_pt or SIM_BACK_PT, client_size):
+            back_src = self._click_node(hwnd, client_size, "back", SIM_BACK_PT)
+            if back_src is None:
                 return "WAIT"
             self.logger.status(
                 f"[Sim #{self.run_num}] [{back_src}] Returning to Battle Simulation Hub for {self.active_tower}"
@@ -443,16 +480,20 @@ class SimulationRunner:
 
         if self.active_tower != "all_attributes" and self.cfg.simulation.stop_on_zero_attempts:
             live_left, att_src = self._tower_attempts_left(self.active_tower)
-            if isinstance(live_left, int):
+            if self._is_real_int(live_left):
                 out_of_attempts = live_left <= 0
             else:
+                frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+                if frame_bgr is None:
+                    return "WAIT"
                 att_src = "OCR"
-                attempts_text = self.ocr.read_text(crop_canonical(bgr, SIM_ATTEMPTS_BOX)).lower()
-                btn_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
+                attempts_text = self.ocr.read_text(crop_canonical(frame_bgr, SIM_ATTEMPTS_BOX)).lower()
+                btn_color = classify_button_color(frame_bgr, SIM_READY_BTN_BOX)
                 out_of_attempts = bool(re.search(r"\b0\s*attempts?\b", attempts_text)) or btn_color != "pink"
             if out_of_attempts:
                 if self._advance_tower_or_stop():
-                    if not self._click(hwnd, back_pt or SIM_BACK_PT, client_size):
+                    back_src = self._click_node(hwnd, client_size, "back", SIM_BACK_PT)
+                    if back_src is None:
                         return "WAIT"
                     self.logger.status(
                         f"[Sim #{self.run_num}] [{att_src}/{back_src}] 0 attempts left -> switching to {self.active_tower}"
@@ -464,55 +505,87 @@ class SimulationRunner:
                 self.stopped = True
                 return "STOP"
 
-        ready_pt = self._ui_btn("sim_ready")
-        ready_src = "UI" if ready_pt is not None else "OCR"
-        if not self._click(hwnd, ready_pt or SIM_READY_CTA_PT, client_size):
+        ready_src = self._click_node(hwnd, client_size, "sim_ready", SIM_READY_CTA_PT)
+        if ready_src is None:
             return "WAIT"
         self.logger.status(
             f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] [{self._stage_source}/{ready_src}] Clicking Ready"
         )
         return "Sim Stage -> Ready"
 
-    def _handle_quest_prep(self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int]) -> str:
+    def _handle_quest_prep(
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
+    ) -> str:
         self._hub_unopened_tower = None
         self._hub_unopened_clicks = 0
-        feat_title = self.ocr.read_text(
-            crop_canonical(bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX)
-        ).lower()
-        if "feature unlocked" in feat_title:
-            close_pt = self._ui_btn("popup_close") or SIM_FEATURE_UNLOCKED_CLOSE_PT
-            if not self._click(hwnd, close_pt, client_size):
-                return "WAIT"
-            self.logger.status(f"[Sim #{self.run_num}] [OCR] Closing Feature Unlocked modal")
-            return "Quest Prep -> close Feature Unlocked"
 
-        ui_auto_form_open = self._ui_btn("auto_attack") is not None or self._ui_btn("auto_cancel") is not None
-        auto_title = self.ocr.read_text(
-            crop_canonical(bgr, SIM_AUTO_FORM_TITLE_BOX)
-        ).lower()
-        if ui_auto_form_open or "auto-formation" in auto_title or "auto formation" in auto_title:
+        def _resolve_bgr() -> np.ndarray | None:
+            nonlocal bgr
+            if bgr is None and get_bgr is not None:
+                bgr = get_bgr()
+            return bgr
+
+        if self._tick_ui_match is None:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is not None:
+                feat_title = self.ocr.read_text(
+                    crop_canonical(frame_bgr, SIM_FEATURE_UNLOCKED_TITLE_BOX)
+                ).lower()
+                if "feature unlocked" in feat_title:
+                    src = self._click_node(
+                        hwnd, client_size, "popup_close", SIM_FEATURE_UNLOCKED_CLOSE_PT
+                    )
+                    if src is None:
+                        return "WAIT"
+                    self.logger.status(f"[Sim #{self.run_num}] [{src}] Closing Feature Unlocked modal")
+                    return "Quest Prep -> close Feature Unlocked"
+
+        ui_auto_form_open = (
+            self._ui_btn("auto_attack") is not None or self._ui_btn("auto_cancel") is not None
+        )
+        is_auto_form_open = ui_auto_form_open
+        if not is_auto_form_open and self._tick_ui_match is None:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is not None:
+                auto_title = self.ocr.read_text(
+                    crop_canonical(frame_bgr, SIM_AUTO_FORM_TITLE_BOX)
+                ).lower()
+                is_auto_form_open = (
+                    "auto-formation" in auto_title or "auto formation" in auto_title
+                )
+
+        if is_auto_form_open:
             choice = self.cfg.simulation.auto_formation
             if choice not in _AUTO_FORMATION_POINTS and self._empty_team_auto_pending:
                 choice = "balance"
             if choice in _AUTO_FORMATION_POINTS:
-                mem_crop = crop_canonical(bgr, SIM_AUTO_FORM_MEMORY_BOX)
-                dark_frac = float(
-                    ((mem_crop[:, :, 0] < 200) & (mem_crop[:, :, 1] < 200) & (mem_crop[:, :, 2] < 200)).mean()
-                )
-                is_checked = dark_frac >= 0.03
-                if is_checked != self.cfg.simulation.equip_memory:
-                    mem_pt = self._ui_btn("auto_memory_checkbox") or SIM_AUTO_FORM_MEMORY_PT
-                    btn_src = "UI" if self._ui_btn("auto_memory_checkbox") is not None else "OCR"
-                    if not self._click(hwnd, mem_pt, client_size):
-                        return "WAIT"
-                    self.logger.status(
-                        f"[Sim #{self.run_num} | Stage {self._stage_str()}] [{btn_src}] "
-                        f"Toggling Equip Memory -> {self.cfg.simulation.equip_memory}"
+                frame_bgr = _resolve_bgr()
+                if frame_bgr is not None:
+                    mem_crop = crop_canonical(frame_bgr, SIM_AUTO_FORM_MEMORY_BOX)
+                    dark_frac = float(
+                        ((mem_crop[:, :, 0] < 200) & (mem_crop[:, :, 1] < 200) & (mem_crop[:, :, 2] < 200)).mean()
                     )
-                    return "Auto-formation -> toggle Equip Memory"
-                ui_choice_pt = self._ui_btn(f"auto_{choice}")
-                btn_src = "UI" if ui_choice_pt is not None else "OCR"
-                if not self._click(hwnd, ui_choice_pt or _AUTO_FORMATION_POINTS[choice], client_size):
+                    is_checked = dark_frac >= 0.03
+                    if is_checked != self.cfg.simulation.equip_memory:
+                        btn_src = self._click_node(
+                            hwnd, client_size, "auto_memory_checkbox", SIM_AUTO_FORM_MEMORY_PT
+                        )
+                        if btn_src is None:
+                            return "WAIT"
+                        self.logger.status(
+                            f"[Sim #{self.run_num} | Stage {self._stage_str()}] [{btn_src}] "
+                            f"Toggling Equip Memory -> {self.cfg.simulation.equip_memory}"
+                        )
+                        return "Auto-formation -> toggle Equip Memory"
+                btn_src = self._click_node(
+                    hwnd, client_size, f"auto_{choice}", _AUTO_FORMATION_POINTS[choice]
+                )
+                if btn_src is None:
                     return "WAIT"
                 self._auto_form_done_for_stage = True
                 self._empty_team_auto_pending = False
@@ -520,21 +593,31 @@ class SimulationRunner:
                     f"[Sim #{self.run_num} | Stage {self._stage_str()}] [{btn_src}] Auto-formation -> {choice}"
                 )
                 return f"Auto-formation -> {choice}"
-            cancel_pt = self._ui_btn("auto_cancel") or SIM_AUTO_FORM_CANCEL_PT
-            if not self._click(hwnd, cancel_pt, client_size):
+            cancel_src = self._click_node(
+                hwnd, client_size, "auto_cancel", SIM_AUTO_FORM_CANCEL_PT
+            )
+            if cancel_src is None:
                 return "WAIT"
             return "Auto-formation -> Cancel"
 
-        deploy_color = classify_button_color(bgr, SIM_READY_BTN_BOX)
-        is_empty_team = deploy_color != "pink"
+        if self._tick_ui_match is not None and self._ui_btn("sim_deploy") is not None:
+            is_empty_team = False
+        elif self._tick_ui_match is not None and self._ui_btn("sim_auto") is not None:
+            is_empty_team = True
+        else:
+            frame_bgr = _resolve_bgr()
+            if frame_bgr is None:
+                return "WAIT"
+            deploy_color = classify_button_color(frame_bgr, SIM_READY_BTN_BOX)
+            is_empty_team = deploy_color != "pink"
+
         if (
             self.cfg.simulation.auto_formation != "none" or is_empty_team
         ) and not self._auto_form_done_for_stage:
             if is_empty_team and self.cfg.simulation.auto_formation == "none":
                 self._empty_team_auto_pending = True
-            auto_pt = self._ui_btn("sim_auto")
-            btn_src = "UI" if auto_pt is not None else "OCR"
-            if not self._click(hwnd, auto_pt or SIM_PREP_AUTO_PT, client_size):
+            btn_src = self._click_node(hwnd, client_size, "sim_auto", SIM_PREP_AUTO_PT)
+            if btn_src is None:
                 return "WAIT"
             msg = (
                 "Empty team detected -> opening Auto-formation (balance)"
@@ -545,9 +628,8 @@ class SimulationRunner:
             return "Quest Prep -> Auto"
 
         self._enforce_battle_pacing()
-        deploy_pt = self._ui_btn("sim_deploy")
-        btn_src = "UI" if deploy_pt is not None else "OCR"
-        if not self._click(hwnd, deploy_pt or SIM_PREP_DEPLOY_PT, client_size):
+        btn_src = self._click_node(hwnd, client_size, "sim_deploy", SIM_PREP_DEPLOY_PT)
+        if btn_src is None:
             return "WAIT"
         self._last_battle_at = self._monotonic()
         self.logger.status(
@@ -564,7 +646,13 @@ class SimulationRunner:
             self._sleep(remaining)
 
     def _handle_combat(
-        self, bgr: np.ndarray, hwnd: int, client_size: tuple[int, int], now: float
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        now: float,
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         if not self.cfg.simulation.auto_skip:
             if not self._combat_wait_logged:
@@ -598,9 +686,13 @@ class SimulationRunner:
             return "WAIT"
 
         ui_skip_pt = self._ui_btn("skip")
-        if has_skip_button(bgr) or ui_skip_pt is not None:
-            btn_src = "UI" if ui_skip_pt is not None else "OCR"
-            if not self._click(hwnd, ui_skip_pt or COMBAT_SKIP_BOX.center, client_size):
+        skip_visible = ui_skip_pt is not None
+        if not skip_visible:
+            frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+            skip_visible = frame_bgr is not None and has_skip_button(frame_bgr)
+        if skip_visible:
+            btn_src = self._click_node(hwnd, client_size, "skip", COMBAT_SKIP_BOX.center)
+            if btn_src is None:
                 return "WAIT"
             self._last_skip_click_at = now
             self._combat_wait_logged = False
@@ -615,16 +707,15 @@ class SimulationRunner:
         return "WAIT"
 
     def _handle_victory(self, hwnd: int, client_size: tuple[int, int]) -> str:
+        btn_src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
+        if btn_src is None:
+            return "WAIT"
         self._last_skip_click_at = None
         self._last_battle_at = self._monotonic()
         self._defeat_count_on_stage = 0
         self._auto_form_done_for_stage = False
         self.completed_runs += 1
         self.run_num += 1
-        next_pt = self._ui_btn("next")
-        btn_src = "UI" if next_pt is not None else "OCR"
-        if not self._click(hwnd, next_pt or _NEXT_CTA_PT, client_size):
-            return "WAIT"
         self.logger.status(
             f"[Sim #{self.run_num - 1} | {self.active_tower} | Stage {self._stage_str()}] "
             f"[{btn_src}] VICTORY -> clicking Next"
@@ -642,9 +733,8 @@ class SimulationRunner:
         if self._defeat_count_on_stage > self.cfg.simulation.max_defeat_retries:
             if self.cfg.simulation.tower == "daily_then_all" and self._advance_tower_or_stop():
                 self._pending_tower_switch = True
-                home_pt = self._ui_btn("result_home")
-                btn_src = "UI" if home_pt is not None else "OCR"
-                if not self._click(hwnd, home_pt or (140, 935), client_size):
+                btn_src = self._click_node(hwnd, client_size, "result_home", (140, 935))
+                if btn_src is None:
                     return "WAIT"
                 self.logger.status(
                     f"[Sim #{self.run_num}] [{btn_src}] Defeat limit reached -> returning Home for {self.active_tower}"
@@ -657,9 +747,8 @@ class SimulationRunner:
             self.stopped = True
             return "STOP"
 
-        next_pt = self._ui_btn("next")
-        btn_src = "UI" if next_pt is not None else "OCR"
-        if not self._click(hwnd, next_pt or _NEXT_CTA_PT, client_size):
+        btn_src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
+        if btn_src is None:
             return "WAIT"
         self.logger.status(
             f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] "
@@ -668,7 +757,7 @@ class SimulationRunner:
         return "Defeat -> retry"
 
     def step_once(self) -> str:
-        """Execute a single capture -> classify -> act cycle."""
+        """Execute a single Bridge-first (or lazy capture -> classify) -> act cycle."""
         if self.stopped:
             return "STOP"
 
@@ -686,20 +775,8 @@ class SimulationRunner:
                 return "STOP"
             return "WAIT"
 
-        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
-        if rgb_img is None:
-            if self._check_stall(now, None, "capture_failed"):
-                return "STOP"
-            return "WAIT"
-
-        client_size = (
-            info.client_size
-            if info.client_size[0] > 0 and info.client_size[1] > 0
-            else (rgb_img.width, rgb_img.height)
-        )
-        bgr = pil_to_bgr(rgb_img)
-        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
         self._tick_live_state = None
+        self._tick_ui_payload = None
         self._tick_ui_match = None
         if hasattr(self.input_ctrl, "get_state"):
             try:
@@ -711,7 +788,82 @@ class SimulationRunner:
         if hasattr(self.input_ctrl, "get_ui"):
             try:
                 ui_payload = self.input_ctrl.get_ui()
-                self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
+                if isinstance(ui_payload, dict) and ui_payload.get("ok"):
+                    self._tick_ui_payload = ui_payload
+                    self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
+            except Exception:
+                self._tick_ui_payload = None
+                self._tick_ui_match = None
+
+        rgb_img: Image.Image | None = None
+        bgr: np.ndarray | None = None
+        frame_attempted = False
+
+        def _ensure_frame() -> tuple[Image.Image | None, np.ndarray | None]:
+            nonlocal rgb_img, bgr, frame_attempted
+            if frame_attempted:
+                return rgb_img, bgr
+            frame_attempted = True
+            rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+            if rgb_img is not None:
+                bgr = pil_to_bgr(rgb_img)
+            return rgb_img, bgr
+
+        def _ensure_bgr() -> np.ndarray | None:
+            _, frame_bgr = _ensure_frame()
+            return frame_bgr
+
+        if info.client_size[0] > 0 and info.client_size[1] > 0:
+            client_size = info.client_size
+        else:
+            sw = (self._tick_ui_payload or {}).get("screen_width") or (
+                self._tick_ui_payload or {}
+            ).get("width")
+            sh = (self._tick_ui_payload or {}).get("screen_height") or (
+                self._tick_ui_payload or {}
+            ).get("height")
+            if self._is_real_int(sw) and self._is_real_int(sh) and sw > 0 and sh > 0:
+                client_size = (sw, sh)
+            else:
+                cap_img, _ = _ensure_frame()
+                if cap_img is None:
+                    if self._check_stall(now, None, "capture_failed"):
+                        return "STOP"
+                    return "WAIT"
+                client_size = (cap_img.width, cap_img.height)
+
+        if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
+            if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
+                active_hdr = "UI Modal"
+            elif (
+                self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                and (
+                    self._ui_btn("simulate_battle") is not None
+                    or self._ui_btn("quest_extracurricular") is not None
+                    or self._ui_btn("quest_exercises") is not None
+                    or self._ui_btn("maze_dive") is not None
+                )
+            ):
+                active_hdr = "QuestTop"
+            else:
+                active_hdr = str(
+                    (self._tick_ui_payload or {}).get("active_screen") or "UI Graph"
+                )
+            obs = ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=None,
+                progress=None,
+                ore=None,
+                header_text=active_hdr,
+            )
+        else:
+            cap_img, cap_bgr = _ensure_frame()
+            if cap_img is None or cap_bgr is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
+            if self._tick_ui_match is not None:
                 if self._tick_ui_match.state == ScreenState.PROMO_POPUP and obs.state not in (
                     ScreenState.PROMO_POPUP,
                     ScreenState.TRANSITION,
@@ -734,14 +886,14 @@ class SimulationRunner:
                         ore=obs.ore,
                         header_text="UI Graph",
                     )
-            except Exception:
-                self._tick_ui_match = None
+
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:
             return "WAIT"
 
-        self._prev_bgr = bgr
+        if bgr is not None:
+            self._prev_bgr = bgr
 
         if obs.state == ScreenState.UNKNOWN:
             self._update_panel(obs.state.value)
@@ -766,14 +918,25 @@ class SimulationRunner:
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
             ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
             ScreenState.SIM_HUB: lambda: self._handle_sim_hub(info.hwnd, client_size),
-            ScreenState.SIM_STAGE: lambda: self._handle_sim_stage(obs, bgr, info.hwnd, client_size),
-            ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(bgr, info.hwnd, client_size),
-            ScreenState.COMBAT: lambda: self._handle_combat(bgr, info.hwnd, client_size, now),
+            ScreenState.SIM_STAGE: lambda: self._handle_sim_stage(
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.COMBAT: lambda: self._handle_combat(
+                bgr, info.hwnd, client_size, now, get_bgr=_ensure_bgr
+            ),
             ScreenState.VICTORY: lambda: self._handle_victory(info.hwnd, client_size),
             ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
         }
         handler = handlers.get(obs.state)
         if handler is None:
+            if (
+                self.unknown_since is not None
+                and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+            ):
+                _ensure_frame()
             if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
                 return "STOP"
             return "WAIT"
@@ -792,13 +955,20 @@ class SimulationRunner:
             self._same_action_count = 1
 
         if self._same_action_count >= 25:
-            stall_path = self.logger.save_stall_frame(
-                rgb_img, f"sim_stuck_{obs.state.value.lower()}"
-            )
-            self.logger.status(
-                f"[Sim #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
-                f"25x (saved {stall_path.name}) -> stopping"
-            )
+            stall_img, _ = _ensure_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(
+                    stall_img, f"sim_stuck_{obs.state.value.lower()}"
+                )
+                self.logger.status(
+                    f"[Sim #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"25x (saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Sim #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    "25x -> stopping"
+                )
             self.stopped = True
             return "STOP"
         return action_result

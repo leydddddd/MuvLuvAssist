@@ -1,0 +1,840 @@
+"""Tests for Direct-Bridge-First, Zero-OCR Fast Path and `click_button` pathing (v2.15.0)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+import pytest
+
+from muvluv_assist.activities.runner import ExtracurricularRunner
+from muvluv_assist.config import (
+    AppConfig,
+    CombatConfig,
+    ExercisesConfig,
+    ExtracurricularConfig,
+    RunnerConfig,
+    SimulationConfig,
+    StartAreaConfig,
+    WindowConfig,
+)
+from muvluv_assist.exercises.runner import ExercisesRunner
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.runner import MazeRunner
+from muvluv_assist.maze.states import ScreenState
+from muvluv_assist.maze.ui_graph import resolve_ui_graph
+from muvluv_assist.simulation.runner import SimulationRunner
+from muvluv_assist.vision.ocr import OcrEngine
+from muvluv_assist.vision.roi import CANONICAL_SIZE
+from muvluv_assist.win32.window import WindowInfo
+
+
+class SpyWindowController:
+    """Window controller counting `capture_rgb` calls (raises if unexpected)."""
+
+    def __init__(
+        self,
+        frames: list[Image.Image] | None = None,
+        client_size: tuple[int, int] = CANONICAL_SIZE,
+    ) -> None:
+        self.frames = frames or []
+        self.idx = 0
+        self.client_size = client_size
+        self.capture_calls = 0
+
+    def find_window(self) -> WindowInfo:
+        return WindowInfo(
+            hwnd=101,
+            pid=3960,
+            title="MUV-LUV GIRLS GARDEN X",
+            iconic=False,
+            foreground=False,
+            client_size=self.client_size,
+        )
+
+    def capture_rgb(self, _hwnd: int) -> Image.Image | None:
+        self.capture_calls += 1
+        if self.idx >= len(self.frames):
+            return None
+        return self.frames[self.idx]
+
+
+class SpyOcrEngine:
+    """Fake OCR engine tracking `read_text`/`read_int` calls."""
+
+    def __init__(self, real_ocr: OcrEngine | None = None) -> None:
+        self.real_ocr = real_ocr
+        self.read_text_calls = 0
+        self.read_int_calls = 0
+
+    def read_text(self, bgr, enhance: bool = True) -> str:
+        self.read_text_calls += 1
+        if self.real_ocr is not None:
+            return self.real_ocr.read_text(bgr, enhance=enhance)
+        return ""
+
+    def read_int(self, bgr) -> int | None:
+        self.read_int_calls += 1
+        if self.real_ocr is not None:
+            return self.real_ocr.read_int(bgr)
+        return None
+
+
+class BridgeSpyInput:
+    """Fake Direct-Bridge input controller recording `click_button`, `click_client`, and skips."""
+
+    def __init__(
+        self,
+        *,
+        ui_sequence: list[dict[str, Any] | None],
+        state_sequence: list[dict[str, Any] | None] | None = None,
+        skip_result: dict[str, Any] | None = None,
+    ) -> None:
+        self.ui_sequence = ui_sequence
+        self.state_sequence = state_sequence or [None]
+        self.step_idx = 0
+        self.skip_result = skip_result
+        self.button_clicks: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]] = []
+        self.client_clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+        self.skip_calls = 0
+
+    def get_ui(self) -> dict[str, Any] | None:
+        idx = min(self.step_idx, len(self.ui_sequence) - 1)
+        return self.ui_sequence[idx]
+
+    def get_state(self) -> dict[str, Any] | None:
+        idx = min(self.step_idx, len(self.state_sequence) - 1)
+        return self.state_sequence[idx]
+
+    def click_button(
+        self,
+        path: str,
+        fallback_canonical_xy: tuple[int, int] | None = None,
+        client_size: tuple[int, int] | None = None,
+        text: str = "",
+    ) -> bool:
+        self.button_clicks.append((path, fallback_canonical_xy, client_size))
+        self.step_idx += 1
+        return True
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        self.client_clicks.append((hwnd, canonical_xy, client_size))
+        self.step_idx += 1
+        return True
+
+    def trigger_battle_skip(self) -> dict[str, Any]:
+        self.skip_calls += 1
+        if self.skip_result is not None:
+            if self.skip_result.get("skipped"):
+                self.step_idx += 1
+            return self.skip_result
+        return {"ok": True, "skipped": False}
+
+
+@pytest.fixture(scope="module")
+def ocr_engine() -> OcrEngine:
+    return OcrEngine()
+
+
+def _make_victory_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    draw.text((840, 36), "VICTORY", fill=(245, 70, 145), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+    return img
+
+
+def _make_defeat_frame() -> Image.Image:
+    img = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    draw = ImageDraw.Draw(img)
+    font_lg = ImageFont.load_default(size=44)
+    draw.rectangle((660, 20, 1260, 100), fill=(245, 248, 252))
+    draw.text((860, 36), "DEFEAT", fill=(30, 40, 60), font=font_lg)
+    draw.rectangle((400, 220, 1520, 760), fill=(245, 248, 252))
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+    return img
+
+
+def test_ui_graph_maps_maze_dive_to_outside_maze():
+    ui_by_name = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "MazeDive",
+                "path": "GameUi/QuestTop/Container/MazeDive/MazeDive",
+                "text": "",
+                "x": 1590,
+                "y": 325,
+                "interactable": True,
+            }
+        ],
+    }
+    m1 = resolve_ui_graph(ui_by_name)
+    assert m1.state == ScreenState.OUTSIDE_MAZE
+    assert m1.buttons["maze_dive"] == (1590, 325)
+    assert m1.button_paths["maze_dive"] == "GameUi/QuestTop/Container/MazeDive/MazeDive"
+
+    ui_by_text = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "BannerButton",
+                "path": "GameUi/QuestTop/BannerButton",
+                "text": "Maze Dive",
+                "x": 1585,
+                "y": 320,
+                "interactable": True,
+            }
+        ],
+    }
+    m2 = resolve_ui_graph(ui_by_text)
+    assert m2.state == ScreenState.OUTSIDE_MAZE
+    assert m2.buttons["maze_dive"] == (1585, 320)
+    assert m2.button_paths["maze_dive"] == "GameUi/QuestTop/BannerButton"
+
+
+def test_maze_runner_bridge_first_zero_ocr_and_lazy_result_capture(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "MazeDive",
+                "path": "GameUi/QuestTop/Container/MazeDive/MazeDive",
+                "text": "Maze Dive",
+                "x": 1590,
+                "y": 325,
+                "interactable": True,
+            }
+        ],
+    }
+    lobby_ui = {
+        "ok": True,
+        "active_screen": "Lobby",
+        "buttons": [
+            {
+                "name": "PreparationButton",
+                "path": "Panel/Buttons/PreparationButton",
+                "text": "Prepare",
+                "x": 1669,
+                "y": 835,
+                "interactable": True,
+            }
+        ],
+    }
+    prep_ui = {
+        "ok": True,
+        "active_screen": "PartySetup",
+        "buttons": [
+            {
+                "name": "ExploreButton",
+                "path": "Footer/ExploreButton",
+                "text": "Explore",
+                "x": 1730,
+                "y": 940,
+                "interactable": True,
+            }
+        ],
+    }
+    combat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            }
+        ],
+    }
+    relic_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "buttons": [],
+    }
+    rest_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "buttons": [
+            {
+                "name": "RestButton",
+                "path": "Event/Choices/RestButton",
+                "text": "Rest",
+                "x": 1350,
+                "y": 420,
+                "interactable": True,
+            }
+        ],
+    }
+
+    state_seq = [
+        {"ok": True, "in_battle": False, "maze": {"phase": "NoActiveMaze", "area": 25, "ore": 100}},
+        {"ok": True, "in_battle": False, "maze": {"phase": "NoActiveMaze", "area": 25, "ore": 100}},
+        {"ok": True, "in_battle": False, "maze": {"phase": "PartyFormation", "area": 25, "ore": 100}},
+        {"ok": True, "in_battle": True, "maze": {"phase": "Battle", "area": 25, "ore": 100}},
+        {"ok": True, "in_battle": True, "maze": {"phase": "Battle", "area": 25, "ore": 100}},
+        {
+            "ok": True,
+            "in_battle": False,
+            "maze": {
+                "phase": "RelicSelection",
+                "area": 25,
+                "ore": 100,
+                "offered_relics": [
+                    {"name": "Alpha", "description": "Minor boost", "rarity": 1},
+                    {"name": "Double Strike", "description": "Extra hit", "rarity": 3},
+                    {"name": "Beta", "description": "Shield", "rarity": 1},
+                ],
+            },
+        },
+        {"ok": True, "in_battle": False, "maze": {"phase": "EncounterDecision", "area": 25, "ore": 100}},
+    ]
+    ui_seq = [quest_ui, lobby_ui, prep_ui, combat_ui, combat_ui, relic_ui, rest_ui]
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=ui_seq,
+        state_sequence=state_seq,
+        skip_result={"ok": True, "skipped": True},
+    )
+    cfg = AppConfig(
+        window=WindowConfig(
+            screenshot_interval_sec=0.0,
+            bypass_skip_lock=True,
+            min_battle_interval_sec=0.0,
+        ),
+        start_area=StartAreaConfig(mode="fixed", target_area=25),
+        combat=CombatConfig(auto_skip=True, skip_retry_sec=0.0),
+        relic_priority=["Double Strike"],
+    )
+    logger = AssistLogger(tmp_path / "maze_zero_ocr")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Nav -> MAZE DIVE"
+        assert runner.step_once() == "Lobby -> Prepare"
+        assert runner.step_once() == "Quest Prep -> Explore"
+        # Combat tick 1: skipped via trigger_battle_skip
+        assert runner.step_once() == "Combat -> SKIP"
+        # Combat tick 2: disable bridge skip -> clicks UI skip button via click_button
+        inp.skip_result = {"ok": True, "skipped": False}
+        assert runner.step_once() == "Combat -> SKIP"
+        # RelicSelection via MemoryDB offered_relics
+        assert "Double Strike (MemoryDB)" in runner.step_once()
+        # Rest via UI rest button
+        assert runner.step_once() == "Rest -> Rest"
+
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "GameUi/QuestTop/Container/MazeDive/MazeDive",
+            "Panel/Buttons/PreparationButton",
+            "Footer/ExploreButton",
+            "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+            "Event/Choices/RestButton",
+        ]
+    finally:
+        logger.close()
+
+    # Result screen (Victory / Defeat) with Result Navigation must lazily capture once for OCR
+    result_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "interactable": True,
+            },
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1682,
+                "y": 943,
+                "interactable": True,
+            },
+        ],
+    }
+    for frame, expected_res in (
+        (_make_victory_frame(), "Victory -> Next"),
+        (_make_defeat_frame(), "Defeat -> retry"),
+    ):
+        win_res = SpyWindowController([frame])
+        ocr_res = SpyOcrEngine(ocr_engine)
+        inp_res = BridgeSpyInput(
+            ui_sequence=[result_ui],
+            state_sequence=[{"ok": True, "in_battle": True, "maze": {"phase": "Battle", "area": 25}}],
+        )
+        logger_res = AssistLogger(tmp_path / f"maze_res_{expected_res.split()[0]}")
+        try:
+            r_res = MazeRunner(
+                AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+                win_res,  # type: ignore[arg-type]
+                inp_res,  # type: ignore[arg-type]
+                ocr_res,  # type: ignore[arg-type]
+                logger_res,
+                hotkey_checker=lambda _vk: False,
+                sleep_fn=lambda _s: None,
+            )
+            assert r_res.step_once() == expected_res
+            assert win_res.capture_calls == 1
+            assert [p for p, _, _ in inp_res.button_clicks] == [
+                "Safe Area/Center Anchor/Result Navigation/Next Button"
+            ]
+        finally:
+            logger_res.close()
+
+
+def test_simulation_runner_bridge_first_zero_ocr(tmp_path: Path):
+    sim_hub_ui = {
+        "ok": True,
+        "active_screen": "SimHub",
+        "buttons": [
+            {
+                "name": "Button Variant Attribute Cute",
+                "path": "CuteButtonContainer/Cute/Button Variant Attribute Cute",
+                "text": "12",
+                "x": 1395,
+                "y": 782,
+                "interactable": True,
+            }
+        ],
+    }
+    sim_stage_ui = {
+        "ok": True,
+        "active_screen": "SimStage",
+        "buttons": [
+            {
+                "name": "Preparation Scale Button",
+                "path": "Footer/Preparation Scale Button",
+                "text": "Ready",
+                "x": 1740,
+                "y": 940,
+                "interactable": True,
+            }
+        ],
+    }
+    prep_ui = {
+        "ok": True,
+        "active_screen": "PartySetup",
+        "buttons": [
+            {
+                "name": "Sortie Scale Button",
+                "path": "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+                "text": "Deploy",
+                "x": 1694,
+                "y": 957,
+                "interactable": True,
+            }
+        ],
+    }
+    combat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            }
+        ],
+    }
+    state_payload = {
+        "ok": True,
+        "in_battle": False,
+        "simulation": {
+            "towers": {
+                "cute": {"current_stage": 12, "attempts_left": 2, "is_open_today": True},
+            }
+        },
+    }
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=[sim_hub_ui, sim_stage_ui, prep_ui, combat_ui, combat_ui],
+        state_sequence=[state_payload],
+        skip_result={"ok": True, "skipped": True},
+    )
+    cfg = AppConfig(
+        window=WindowConfig(
+            screenshot_interval_sec=0.0,
+            bypass_skip_lock=True,
+            min_battle_interval_sec=0.0,
+        ),
+        simulation=SimulationConfig(tower="cute", auto_formation="none", auto_skip=True),
+        combat=CombatConfig(skip_retry_sec=0.0),
+    )
+    logger = AssistLogger(tmp_path / "sim_zero_ocr")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Sim Hub -> cute"
+        assert runner.step_once() == "Sim Stage -> Ready"
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert runner.step_once() == "Combat -> SKIP"
+        inp.skip_result = {"ok": True, "skipped": False}
+        assert runner.step_once() == "Combat -> SKIP"
+
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "CuteButtonContainer/Cute/Button Variant Attribute Cute",
+            "Footer/Preparation Scale Button",
+            "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+            "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+        ]
+    finally:
+        logger.close()
+
+
+def test_exercises_runner_bridge_first_zero_ocr(tmp_path: Path):
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "Exercises",
+                "x": 1480,
+                "y": 605,
+                "interactable": True,
+            }
+        ],
+    }
+    exercises_ui = {
+        "ok": True,
+        "active_screen": "SchoolTacticalExercise",
+        "buttons": [
+            {
+                "name": "Scale Button Variant Preparation",
+                "path": "Footer/Scale Button Variant Preparation",
+                "text": "Ready",
+                "x": 1700,
+                "y": 835,
+                "interactable": True,
+            }
+        ],
+    }
+    prep_ui = {
+        "ok": True,
+        "active_screen": "PartySetup",
+        "buttons": [
+            {
+                "name": "Sortie Scale Button",
+                "path": "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+                "text": "Deploy",
+                "x": 1694,
+                "y": 957,
+                "interactable": True,
+            }
+        ],
+    }
+    combat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            }
+        ],
+    }
+    state_payload = {
+        "ok": True,
+        "in_battle": False,
+        "exercises": {"attempts_left": 2, "daily_try_limit": 3, "first_difficult_sequence": 5},
+    }
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=[quest_ui, exercises_ui, prep_ui, combat_ui, combat_ui],
+        state_sequence=[state_payload],
+        skip_result={"ok": True, "skipped": True},
+    )
+    cfg = AppConfig(
+        window=WindowConfig(
+            screenshot_interval_sec=0.0,
+            bypass_skip_lock=True,
+            min_battle_interval_sec=0.0,
+        ),
+        exercises=ExercisesConfig(difficulty="highest", auto_formation="none", auto_skip=True),
+        combat=CombatConfig(skip_retry_sec=0.0),
+    )
+    logger = AssistLogger(tmp_path / "ex_zero_ocr")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Nav -> TacticExercises"
+        assert runner.step_once() == "Exercises -> Ready"
+        assert runner.step_once() == "Quest Prep -> Deploy"
+        assert runner.step_once() == "Combat -> SKIP"
+        inp.skip_result = {"ok": True, "skipped": False}
+        assert runner.step_once() == "Combat -> SKIP"
+
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+            "Footer/Scale Button Variant Preparation",
+            "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+            "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+        ]
+    finally:
+        logger.close()
+
+
+def test_extracurricular_runner_bridge_first_zero_ocr(tmp_path: Path):
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Mining",
+                "path": "GameUi/QuestTop/Container/Mining/Mining",
+                "text": "Extracurricular Activities",
+                "x": 1580,
+                "y": 784,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 220,
+                "y": 953,
+                "interactable": True,
+            },
+        ],
+    }
+    volunteer_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Ok Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "Collect All",
+                "x": 960,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Custom First Button",
+                "path": "Frame/UnderCenter/Buttons/Custom First Button",
+                "text": "Do All",
+                "x": 1300,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 620,
+                "y": 870,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/VolunteerWindow/ModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+    bulk_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Ok Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "OK",
+                "x": 1120,
+                "y": 760,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/VolunteerBulkActivityWindow/ModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+    home_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "IdleActivityButton Variant",
+                "path": "ContentPanelUi/Layout/IdleActivityButtonContainer/IdleActivityButton Variant",
+                "text": "",
+                "x": 1640,
+                "y": 780,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 220,
+                "y": 953,
+                "interactable": True,
+            },
+        ],
+    }
+    idle_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "buttons": [
+            {
+                "name": "Receive Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Receive Button Variant",
+                "text": "Collect",
+                "x": 1240,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 680,
+                "y": 840,
+                "interactable": True,
+            },
+            {
+                "name": "BackGround",
+                "path": "SafeArea/GameUi/IdleActivityWindow/IdleActivityModalFrame Variant/BackGround",
+                "text": "",
+                "x": 960,
+                "y": 506,
+                "interactable": True,
+            },
+        ],
+    }
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=[
+            quest_ui,
+            volunteer_ui,
+            volunteer_ui,
+            bulk_ui,
+            volunteer_ui,
+            quest_ui,
+            home_ui,
+            idle_ui,
+            idle_ui,
+        ],
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 1, "doing_count": 0, "unset_count": 2},
+                "mining": {"current_level": 12, "point": 500},
+            }
+        ],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(
+            enabled=True,
+            collect_all=True,
+            do_all=True,
+            idle_mining_collect=True,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "activities_zero_ocr")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps=15)
+        assert summary == {"collected": 1, "dispatched": 1, "idle_collected": 1}
+        assert runner.stopped is True
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "GameUi/QuestTop/Container/Mining/Mining",
+            "Frame/UnderCenter/Buttons/Ok Button Variant",
+            "Frame/UnderCenter/Buttons/Custom First Button",
+            "Frame/UnderCenter/Buttons/Ok Button Variant",
+            "Frame/UnderCenter/Buttons/Cancel Button Variant",
+            "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+            "ContentPanelUi/Layout/IdleActivityButtonContainer/IdleActivityButton Variant",
+            "Frame/UnderCenter/Buttons/Receive Button Variant",
+            "Frame/UnderCenter/Buttons/Cancel Button Variant",
+        ]
+    finally:
+        logger.close()

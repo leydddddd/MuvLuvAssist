@@ -76,6 +76,18 @@ _NON_MAZE_BACKOUT_STATES = frozenset(
     }
 )
 
+_ACTIVE_MAZE_PHASE_MAP: dict[str, ScreenState] = {
+    "RouteSelection": ScreenState.SELECT_ROUTE,
+    "Battle": ScreenState.COMBAT,
+    "RelicSelection": ScreenState.SELECT_RELIC,
+    "Shop": ScreenState.SHOP,
+    "EncounterDecision": ScreenState.EVENT,
+    "EncounterOutcome": ScreenState.EVENT,
+    "SearchResults": ScreenState.SEARCH_RESULTS,
+    "TuneUp": ScreenState.TUNE_UP,
+    "PartyFormation": ScreenState.QUEST_PREP,
+}
+
 _NAMED_VK_MAP: dict[str, int] = {
     "ESC": 0x1B,
     "ESCAPE": 0x1B,
@@ -177,6 +189,7 @@ class MazeRunner:
         self._last_skip_click_at: float | None = None
         self._last_battle_at: float | None = None
         self._tick_live_state: dict[str, Any] | None = None
+        self._tick_ui_payload: dict[str, Any] | None = None
         self._tick_ui_match: UiNodeMatch | None = None
         self._area_source: str = "OCR"
         self._ore_source: str = "OCR"
@@ -413,13 +426,15 @@ class MazeRunner:
             return "Nav -> Maze Mode NORMAL"
 
         if "quest" in obs.header_text.lower():
-            maze_dive_pt = (
+            raw_pt = (
                 self._tick_ui_match.raw_by_text.get("maze dive")
                 if self._tick_ui_match is not None
                 else None
             )
-            btn_src = "UI" if maze_dive_pt is not None else "OCR"
-            if not self._click(hwnd, maze_dive_pt or QUEST_MAZE_DIVE_PT, client_size):
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "maze_dive", raw_pt or QUEST_MAZE_DIVE_PT, client_size
+            )
+            if not clicked:
                 return "WAIT"
             self.logger.status(
                 f"[Run #{self.run_num} | Nav] [{btn_src}] Quest hub -> clicking MAZE DIVE"
@@ -440,14 +455,24 @@ class MazeRunner:
         hwnd: int,
         client_size: tuple[int, int],
         now: float,
-        rgb_img: Any,
+        rgb_img: Any = None,
+        *,
+        get_rgb: Callable[[], Any | None] | None = None,
     ) -> str:
         if self._finalize_pending_run(ScreenState.LOBBY.value):
             return "STOP"
 
         if self.cfg.start_area.mode in ("fixed", "progression"):
             if obs.area is None:
-                if self._check_stall(now, rgb_img, "lobby_area_unreadable"):
+                stall_img = rgb_img
+                if (
+                    stall_img is None
+                    and get_rgb is not None
+                    and self.unknown_since is not None
+                    and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+                ):
+                    stall_img = get_rgb()
+                if self._check_stall(now, stall_img, "lobby_area_unreadable"):
                     return "STOP"
                 return "WAIT"
             if self.cfg.start_area.mode == "progression":
@@ -458,8 +483,9 @@ class MazeRunner:
                 target_area = self.cfg.start_area.target_area
             if obs.area != target_area:
                 if self._area_adjust_steps >= self._max_area_adjust_steps:
-                    if rgb_img is not None:
-                        stall_path = self.logger.save_stall_frame(rgb_img, "area_adjust_exceeded")
+                    stall_img = rgb_img if rgb_img is not None else (get_rgb() if get_rgb is not None else None)
+                    if stall_img is not None:
+                        stall_path = self.logger.save_stall_frame(stall_img, "area_adjust_exceeded")
                         note = f"saved {stall_path.name}"
                     else:
                         note = "no frame available"
@@ -523,10 +549,12 @@ class MazeRunner:
 
     def _handle_combat(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
         now: float,
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         if self.cfg.combat.auto_skip:
             can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
@@ -549,7 +577,16 @@ class MazeRunner:
                 except Exception:
                     pass
 
-            if has_skip_button(bgr):
+            ui_skip_pt = (
+                self._tick_ui_match.buttons.get("skip")
+                if self._tick_ui_match is not None
+                else None
+            )
+            skip_visible = ui_skip_pt is not None
+            if not skip_visible:
+                frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+                skip_visible = frame_bgr is not None and has_skip_button(frame_bgr)
+            if skip_visible:
                 ready = (
                     self._last_skip_click_at is None
                     or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
@@ -579,9 +616,11 @@ class MazeRunner:
 
     def _handle_victory(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         self._last_skip_click_at = None
         self._last_battle_at = self._monotonic()
@@ -590,8 +629,10 @@ class MazeRunner:
             if self._tick_ui_match is not None
             else None
         )
-        if next_pt is None and not has_pink_cta_bottom_right(bgr):
-            return "WAIT"
+        if next_pt is None:
+            frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+            if frame_bgr is None or not has_pink_cta_bottom_right(frame_bgr):
+                return "WAIT"
         clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
         if not clicked:
             return "WAIT"
@@ -642,9 +683,11 @@ class MazeRunner:
 
     def _handle_select_relic(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         from muvluv_assist.maze.advisor import score_relic_text
         from muvluv_assist.vision.roi import RELIC_CARD_BOXES
@@ -716,8 +759,11 @@ class MazeRunner:
                             )
                             return desc
 
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
         xy, desc = choose_relic_card(
-            bgr, self.ocr, self.cfg.relic_priority, use_smart_fallback=True
+            frame_bgr, self.ocr, self.cfg.relic_priority, use_smart_fallback=True
         )
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
@@ -728,18 +774,23 @@ class MazeRunner:
 
     def _handle_select_route(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
-        nodes = detect_route_nodes(bgr, self.ocr)
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
+        nodes = detect_route_nodes(frame_bgr, self.ocr)
         live_maze = (self._tick_live_state or {}).get("maze") or {}
         live_min_hp = live_maze.get("min_hp_pct")
         if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
             min_hp = max(0, min(100, live_min_hp))
             hp_src = "MemoryDB"
         else:
-            min_hp = read_lowest_squad_hp(bgr, self.ocr)
+            min_hp = read_lowest_squad_hp(frame_bgr, self.ocr)
             hp_src = "OCR"
         self._last_min_hp_pct = min_hp
         squad_hps = live_maze.get("squad_hp_pcts")
@@ -797,10 +848,15 @@ class MazeRunner:
 
     def _handle_event(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
         event_cfg = self.cfg.event
         if (
             self._last_min_hp_pct is not None
@@ -815,7 +871,7 @@ class MazeRunner:
                 priority=ordered,
                 escape_hp_threshold=self.cfg.event.escape_hp_threshold,
             )
-        xy, desc = choose_event_action(bgr, self.ocr, event_cfg)
+        xy, desc = choose_event_action(frame_bgr, self.ocr, event_cfg)
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
@@ -825,19 +881,44 @@ class MazeRunner:
 
     def _handle_rest(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
         self._last_min_hp_pct = None
-        if has_pink_cta_bottom_right(bgr):
+        if self._tick_ui_match is not None:
+            if "next" in self._tick_ui_match.buttons:
+                clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
+                if not clicked:
+                    return "WAIT"
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Rest -> clicking Next"
+                )
+                return "Rest -> Next"
+            if "rest" in self._tick_ui_match.buttons:
+                clicked, btn_src = self._click_ui_key(
+                    hwnd, "rest", EVENT_CHOICE_BOXES[0].center, client_size
+                )
+                if not clicked:
+                    return "WAIT"
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Rest -> clicking Rest"
+                )
+                return "Rest -> Rest"
+
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
+        if has_pink_cta_bottom_right(frame_bgr):
             if not self._click(hwnd, _NEXT_CTA_PT, client_size):
                 return "WAIT"
             self.logger.status(
                 f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] Rest -> clicking Next"
             )
             return "Rest -> Next"
-        if classify_button_color(bgr, EVENT_CHOICE_BOXES[0]) == "white":
+        if classify_button_color(frame_bgr, EVENT_CHOICE_BOXES[0]) == "white":
             choice_xy = EVENT_CHOICE_BOXES[0].center
             if not self._click(hwnd, choice_xy, client_size):
                 return "WAIT"
@@ -850,11 +931,16 @@ class MazeRunner:
     def _handle_shop(
         self,
         obs: ScreenObservation,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
-        xy, desc = choose_shop_action(bgr, self.ocr, obs.ore, self.cfg.shop)
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
+        xy, desc = choose_shop_action(frame_bgr, self.ocr, obs.ore, self.cfg.shop)
         if xy is not None and not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
@@ -865,11 +951,16 @@ class MazeRunner:
     def _handle_support(
         self,
         obs: ScreenObservation,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
-        xy, desc = choose_support_action(obs.state, bgr, self.ocr, self.cfg.support)
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
+        xy, desc = choose_support_action(obs.state, frame_bgr, self.ocr, self.cfg.support)
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
@@ -883,32 +974,38 @@ class MazeRunner:
         client_size: tuple[int, int],
     ) -> str:
         self._run_completion_pending = True
-        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Search Results] Area {self._area_str()} Cleared | "
+            f"[Run #{self.run_num} | Search Results] [{btn_src}] Area {self._area_str()} Cleared | "
             f"Progress {self._prog_str()} | Ore Obtained: {self._ore_str()}"
         )
         return "Search Results -> Next"
 
     def _handle_tune_up(
         self,
-        bgr: np.ndarray,
+        bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
         self._run_completion_pending = True
         if self._is_dry_run():
-            ore = self.tuneup_spender.read_ore(bgr)
-            mult = self.tuneup_spender.read_multiplier(bgr)
-            active_tab = _detect_active_tab(bgr)
+            ore = self.tuneup_spender.read_ore(frame_bgr)
+            mult = self.tuneup_spender.read_multiplier(frame_bgr)
+            active_tab = _detect_active_tab(frame_bgr)
             daily_limit = (
-                self.tuneup_spender.read_daily_limit(bgr)
+                self.tuneup_spender.read_daily_limit(frame_bgr)
                 if active_tab == "Daily"
                 else None
             )
             daily_exhausted = daily_limit is not None and daily_limit[0] <= 0
-            cards = self.tuneup_spender.inspect_cards(bgr)
+            cards = self.tuneup_spender.inspect_cards(frame_bgr)
             target_xy = TUNEUP_DONE_PT
             target_desc = "Done"
             if self.cfg.tune_up.enabled and (ore is None or ore > 0):
@@ -949,7 +1046,7 @@ class MazeRunner:
             return pil_to_bgr(rgb)
 
         confirm_text = self.ocr.read_text(
-            crop_canonical(bgr, TUNEUP_EXIT_CONFIRM_BODY_BOX)
+            crop_canonical(frame_bgr, TUNEUP_EXIT_CONFIRM_BODY_BOX)
         ).lower()
         if "remaining" in confirm_text or "carried over" in confirm_text or "quit with" in confirm_text:
             if not self._click(hwnd, TUNEUP_EXIT_CONFIRM_OK_PT, client_size):
@@ -1038,72 +1135,207 @@ class MazeRunner:
                 )
                 return "STOP" if self._check_stall(now, None, "capture_failed") else "WAIT"
 
-        rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
-        if rgb_img is None:
-            if not self._capture_failed_logged:
-                self._capture_failed_logged = True
-                self.logger.status(
-                    f"[WARN] Window capture returned no frame (hwnd={info.hwnd}, title={info.title!r}) -> waiting"
-                )
-            if self._check_stall(now, None, "capture_failed"):
-                return "STOP"
-            return "WAIT"
-        self._capture_failed_logged = False
-
-        client_size = (
-            info.client_size
-            if info.client_size[0] > 0 and info.client_size[1] > 0
-            else (rgb_img.width, rgb_img.height)
-        )
-        bgr = pil_to_bgr(rgb_img)
-        obs = classify_screen(bgr, self.ocr, prev_bgr=self._prev_bgr)
         self._tick_live_state = None
+        self._tick_ui_payload = None
         self._tick_ui_match = None
+        live_area: int | None = None
+        live_progress: str | None = None
+        live_ore: int | None = None
+
         if hasattr(self.input_ctrl, "get_state"):
             try:
                 st = self.input_ctrl.get_state()
                 if isinstance(st, dict):
                     self._tick_live_state = st
                     maze_st = st.get("maze") or {}
-                    live_area = maze_st.get("area")
-                    live_ore = maze_st.get("ore")
+                    raw_area = maze_st.get("area")
+                    raw_ore = maze_st.get("ore")
+                    raw_prog = maze_st.get("progress")
                     if (
-                        isinstance(live_area, int)
-                        and not isinstance(live_area, bool)
-                        and live_area > 0
-                        and (obs.area is None or obs.state == ScreenState.LOBBY)
+                        isinstance(raw_area, int)
+                        and not isinstance(raw_area, bool)
+                        and raw_area > 0
                     ):
-                        self._area_source = "MemoryDB"
-                        obs = ScreenObservation(
-                            state=obs.state,
-                            area=live_area,
-                            progress=obs.progress,
-                            ore=obs.ore,
-                            header_text=obs.header_text,
-                        )
-                    else:
-                        self._area_source = "OCR"
+                        live_area = raw_area
                     if (
-                        isinstance(live_ore, int)
-                        and not isinstance(live_ore, bool)
-                        and live_ore >= 0
+                        isinstance(raw_ore, int)
+                        and not isinstance(raw_ore, bool)
+                        and raw_ore >= 0
                     ):
-                        self._ore_source = "MemoryDB"
-                        obs = ScreenObservation(
-                            state=obs.state,
-                            area=obs.area,
-                            progress=obs.progress,
-                            ore=live_ore,
-                            header_text=obs.header_text,
-                        )
-                    else:
-                        self._ore_source = "OCR"
+                        live_ore = raw_ore
+                    if isinstance(raw_prog, str) and raw_prog.strip():
+                        live_progress = raw_prog.strip()
             except Exception:
                 self._tick_live_state = None
+
         if hasattr(self.input_ctrl, "get_ui"):
             try:
                 ui_payload = self.input_ctrl.get_ui()
-                self._tick_ui_match = resolve_ui_graph(ui_payload, self._tick_live_state)
+                if isinstance(ui_payload, dict) and ui_payload.get("ok"):
+                    self._tick_ui_payload = ui_payload
+                    self._tick_ui_match = resolve_ui_graph(
+                        ui_payload, self._tick_live_state
+                    )
+            except Exception:
+                self._tick_ui_payload = None
+                self._tick_ui_match = None
+
+        rgb_img: Any = None
+        bgr: np.ndarray | None = None
+        frame_attempted = False
+
+        def _ensure_frame() -> tuple[Any | None, np.ndarray | None]:
+            nonlocal rgb_img, bgr, frame_attempted
+            if frame_attempted:
+                return rgb_img, bgr
+            frame_attempted = True
+            rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+            if rgb_img is None:
+                if not self._capture_failed_logged:
+                    self._capture_failed_logged = True
+                    self.logger.status(
+                        f"[WARN] Window capture returned no frame (hwnd={info.hwnd}, title={info.title!r}) -> waiting"
+                    )
+                return None, None
+            self._capture_failed_logged = False
+            bgr = pil_to_bgr(rgb_img)
+            return rgb_img, bgr
+
+        def _ensure_rgb() -> Any | None:
+            img, _ = _ensure_frame()
+            return img
+
+        def _ensure_bgr() -> np.ndarray | None:
+            _, frame_bgr = _ensure_frame()
+            return frame_bgr
+
+        if info.client_size[0] > 0 and info.client_size[1] > 0:
+            client_size = info.client_size
+        else:
+            sw = (self._tick_ui_payload or {}).get("screen_width") or (
+                self._tick_ui_payload or {}
+            ).get("width")
+            sh = (self._tick_ui_payload or {}).get("screen_height") or (
+                self._tick_ui_payload or {}
+            ).get("height")
+            if (
+                isinstance(sw, int)
+                and not isinstance(sw, bool)
+                and isinstance(sh, int)
+                and not isinstance(sh, bool)
+                and sw > 0
+                and sh > 0
+            ):
+                client_size = (sw, sh)
+            else:
+                cap_img, _ = _ensure_frame()
+                if cap_img is None:
+                    if self._check_stall(now, None, "capture_failed"):
+                        return "STOP"
+                    return "WAIT"
+                client_size = (cap_img.width, cap_img.height)
+
+        has_result_nav = (
+            self._tick_ui_match is not None
+            and "next" in self._tick_ui_match.buttons
+            and (
+                "result_home" in self._tick_ui_match.buttons
+                or any(
+                    "result navigation" in p.lower()
+                    for p in self._tick_ui_match.button_paths.values()
+                )
+            )
+        )
+        needs_lobby_area_ocr = (
+            self._tick_ui_match is not None
+            and self._tick_ui_match.state == ScreenState.LOBBY
+            and self.cfg.start_area.mode in ("fixed", "progression")
+            and live_area is None
+        )
+        live_phase = str(
+            ((self._tick_live_state or {}).get("maze") or {}).get("phase") or ""
+        )
+        mapped_active_phase = _ACTIVE_MAZE_PHASE_MAP.get(live_phase)
+
+        if (
+            self._tick_ui_match is not None
+            and self._tick_ui_match.state is not None
+            and not needs_lobby_area_ocr
+        ):
+            self._area_source = "MemoryDB" if live_area is not None else "OCR"
+            self._ore_source = "MemoryDB" if live_ore is not None else "OCR"
+            active_screen = str(
+                (self._tick_ui_payload or {}).get("active_screen") or ""
+            ).strip()
+            btns = self._tick_ui_match.buttons
+            if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
+                hdr = "UI Modal"
+            elif self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE and (
+                "maze_dive" in btns
+                or "simulate_battle" in btns
+                or "quest_exercises" in btns
+                or "quest_extracurricular" in btns
+                or active_screen.lower() == "questtop"
+            ):
+                hdr = "QuestTop"
+            else:
+                hdr = active_screen or "UI Graph"
+            obs = ScreenObservation(
+                state=self._tick_ui_match.state,
+                area=live_area,
+                progress=live_progress,
+                ore=live_ore,
+                header_text=hdr,
+            )
+        elif (
+            (self._tick_ui_match is not None or self._tick_live_state is not None)
+            and mapped_active_phase is not None
+            and not has_result_nav
+            and not needs_lobby_area_ocr
+        ):
+            self._area_source = "MemoryDB" if live_area is not None else "OCR"
+            self._ore_source = "MemoryDB" if live_ore is not None else "OCR"
+            obs = ScreenObservation(
+                state=mapped_active_phase,
+                area=live_area,
+                progress=live_progress,
+                ore=live_ore,
+                header_text=f"MemoryDB:{live_phase}",
+            )
+        else:
+            cap_img, cap_bgr = _ensure_frame()
+            if cap_img is None or cap_bgr is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
+            if (
+                live_area is not None
+                and (obs.area is None or obs.state == ScreenState.LOBBY)
+            ):
+                self._area_source = "MemoryDB"
+                obs = ScreenObservation(
+                    state=obs.state,
+                    area=live_area,
+                    progress=obs.progress,
+                    ore=obs.ore,
+                    header_text=obs.header_text,
+                )
+            else:
+                self._area_source = "OCR"
+            if live_ore is not None:
+                self._ore_source = "MemoryDB"
+                obs = ScreenObservation(
+                    state=obs.state,
+                    area=obs.area,
+                    progress=obs.progress,
+                    ore=live_ore,
+                    header_text=obs.header_text,
+                )
+            else:
+                self._ore_source = "OCR"
+
+            if self._tick_ui_match is not None:
                 if (
                     self._tick_ui_match.state == ScreenState.PROMO_POPUP
                     and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
@@ -1149,39 +1381,28 @@ class MazeRunner:
                         ore=obs.ore,
                         header_text="UI Graph",
                     )
-            except Exception:
-                self._tick_ui_match = None
 
-        if obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION) and self._tick_live_state:
-            _phase_map = {
-                "NoActiveMaze": ScreenState.LOBBY,
-                "RouteSelection": ScreenState.SELECT_ROUTE,
-                "Battle": ScreenState.COMBAT,
-                "RelicSelection": ScreenState.SELECT_RELIC,
-                "Shop": ScreenState.SHOP,
-                "EncounterDecision": ScreenState.EVENT,
-                "EncounterOutcome": ScreenState.EVENT,
-                "SearchResults": ScreenState.SEARCH_RESULTS,
-                "TuneUp": ScreenState.TUNE_UP,
-                "PartyFormation": ScreenState.QUEST_PREP,
-            }
-            live_phase = ((self._tick_live_state.get("maze") or {}).get("phase") or "")
-            mapped_phase = _phase_map.get(str(live_phase))
-            if mapped_phase is not None:
-                obs = ScreenObservation(
-                    state=mapped_phase,
-                    area=obs.area,
-                    progress=obs.progress,
-                    ore=obs.ore,
-                    header_text=f"MemoryDB:{live_phase}",
-                )
+            if obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION) and self._tick_live_state:
+                fallback_phase_map = dict(_ACTIVE_MAZE_PHASE_MAP)
+                fallback_phase_map["NoActiveMaze"] = ScreenState.LOBBY
+                mapped_phase = fallback_phase_map.get(live_phase)
+                if mapped_phase is not None:
+                    obs = ScreenObservation(
+                        state=mapped_phase,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text=f"MemoryDB:{live_phase}",
+                    )
+
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:
             self.logger.debug(f"[Run #{self.run_num}] Transition/fade frame ignored")
             return "WAIT"
 
-        self._prev_bgr = bgr
+        if bgr is not None:
+            self._prev_bgr = bgr
 
         if obs.state == ScreenState.UNKNOWN:
             self._update_panel(obs.state.value)
@@ -1215,21 +1436,45 @@ class MazeRunner:
             ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(obs, info.hwnd, client_size),
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
             ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
-            ScreenState.LOBBY: lambda: self._handle_lobby(obs, info.hwnd, client_size, now, rgb_img),
+            ScreenState.LOBBY: lambda: self._handle_lobby(
+                obs, info.hwnd, client_size, now, rgb_img, get_rgb=_ensure_rgb
+            ),
             ScreenState.QUEST_PREP: lambda: self._handle_quest_prep(info.hwnd, client_size),
-            ScreenState.COMBAT: lambda: self._handle_combat(bgr, info.hwnd, client_size, now),
-            ScreenState.VICTORY: lambda: self._handle_victory(bgr, info.hwnd, client_size),
+            ScreenState.COMBAT: lambda: self._handle_combat(
+                bgr, info.hwnd, client_size, now, get_bgr=_ensure_bgr
+            ),
+            ScreenState.VICTORY: lambda: self._handle_victory(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
             ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
-            ScreenState.SELECT_RELIC: lambda: self._handle_select_relic(bgr, info.hwnd, client_size),
-            ScreenState.SELECT_ROUTE: lambda: self._handle_select_route(bgr, info.hwnd, client_size),
-            ScreenState.EVENT: lambda: self._handle_event(bgr, info.hwnd, client_size),
-            ScreenState.REST: lambda: self._handle_rest(bgr, info.hwnd, client_size),
-            ScreenState.SHOP: lambda: self._handle_shop(obs, bgr, info.hwnd, client_size),
-            ScreenState.SUPPORT_TYPE: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
-            ScreenState.SUPPORT_LIST: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
-            ScreenState.SELECT_HELPER: lambda: self._handle_support(obs, bgr, info.hwnd, client_size),
+            ScreenState.SELECT_RELIC: lambda: self._handle_select_relic(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.SELECT_ROUTE: lambda: self._handle_select_route(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.EVENT: lambda: self._handle_event(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.REST: lambda: self._handle_rest(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.SHOP: lambda: self._handle_shop(
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.SUPPORT_TYPE: lambda: self._handle_support(
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.SUPPORT_LIST: lambda: self._handle_support(
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
+            ScreenState.SELECT_HELPER: lambda: self._handle_support(
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
             ScreenState.SEARCH_RESULTS: lambda: self._handle_search_results(info.hwnd, client_size),
-            ScreenState.TUNE_UP: lambda: self._handle_tune_up(bgr, info.hwnd, client_size),
+            ScreenState.TUNE_UP: lambda: self._handle_tune_up(
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+            ),
         }
         handler = handlers.get(obs.state)
         if handler is None:
@@ -1238,6 +1483,11 @@ class MazeRunner:
                     obs.state, info.hwnd, client_size
                 )
             else:
+                if (
+                    self.unknown_since is not None
+                    and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+                ):
+                    _ensure_frame()
                 if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
                     return "STOP"
                 return "WAIT"
@@ -1264,13 +1514,20 @@ class MazeRunner:
             self._same_action_count = 1
 
         if self._same_action_count >= 25:
-            stall_path = self.logger.save_stall_frame(
-                rgb_img, f"stuck_{obs.state.value.lower()}"
-            )
-            self.logger.status(
-                f"[Run #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
-                f"25x (saved {stall_path.name}) -> stopping"
-            )
+            stall_img, _ = _ensure_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(
+                    stall_img, f"stuck_{obs.state.value.lower()}"
+                )
+                self.logger.status(
+                    f"[Run #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    f"25x (saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Run #{self.run_num}] Stuck repeating {obs.state.value} ({action_result}) "
+                    "25x -> stopping"
+                )
             self.stopped = True
             return "STOP"
         return action_result

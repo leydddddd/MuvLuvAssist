@@ -312,6 +312,8 @@ def resolve_ui_graph(
             _setdefault_btn("quest_tab", (x, y), raw_path)
         elif txt == "simulate battle":
             _setdefault_btn("simulate_battle", (x, y), raw_path)
+        elif txt == "maze dive" or "mazedive" in name:
+            _setdefault_btn("maze_dive", (x, y), raw_path)
         elif is_reward_btn and txt in ("close", "ok"):
             _set_btn("popup_close", (x, y), raw_path)
         elif txt in ("close", "ok"):
@@ -396,6 +398,7 @@ def resolve_ui_graph(
         or "quest_exercises" in mapped
         or "home_idle_activity" in mapped
         or "simulate_battle" in mapped
+        or "maze_dive" in mapped
     ):
         inferred_state = ScreenState.OUTSIDE_MAZE
     elif "popup_close" in mapped and "next" not in mapped:
