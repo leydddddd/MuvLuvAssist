@@ -1117,8 +1117,43 @@ class MazeRunner:
                         ore=obs.ore,
                         header_text="UI Graph",
                     )
+                elif (
+                    obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
+                    and self._tick_ui_match.state is not None
+                ):
+                    obs = ScreenObservation(
+                        state=self._tick_ui_match.state,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text="UI Graph",
+                    )
             except Exception:
                 self._tick_ui_match = None
+
+        if obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION) and self._tick_live_state:
+            _phase_map = {
+                "NoActiveMaze": ScreenState.LOBBY,
+                "RouteSelection": ScreenState.SELECT_ROUTE,
+                "Battle": ScreenState.COMBAT,
+                "RelicSelection": ScreenState.SELECT_RELIC,
+                "Shop": ScreenState.SHOP,
+                "EncounterDecision": ScreenState.EVENT,
+                "EncounterOutcome": ScreenState.EVENT,
+                "SearchResults": ScreenState.SEARCH_RESULTS,
+                "TuneUp": ScreenState.TUNE_UP,
+                "PartyFormation": ScreenState.QUEST_PREP,
+            }
+            live_phase = ((self._tick_live_state.get("maze") or {}).get("phase") or "")
+            mapped_phase = _phase_map.get(str(live_phase))
+            if mapped_phase is not None:
+                obs = ScreenObservation(
+                    state=mapped_phase,
+                    area=obs.area,
+                    progress=obs.progress,
+                    ore=obs.ore,
+                    header_text=f"MemoryDB:{live_phase}",
+                )
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:

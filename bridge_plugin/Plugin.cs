@@ -615,6 +615,22 @@ public class BridgeBehaviour : MonoBehaviour
         }
     }
 
+    private static bool TryGetNullable<T>(Func<Il2CppSystem.Nullable<T>> getter, out T value) where T : unmanaged
+    {
+        value = default;
+        try
+        {
+            var n = getter();
+            if (n != null && n.HasValue)
+            {
+                value = n.Value;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private static string SafeIsoDate(Il2CppSystem.DateTimeOffset dto)
     {
         try
@@ -900,18 +916,10 @@ public class BridgeBehaviour : MonoBehaviour
         {
             if (ms != null)
             {
-                try
-                {
-                    if (ms.OreAmount != null && ms.OreAmount.HasValue)
-                        ore = (int)ms.OreAmount.Value;
-                }
-                catch { }
-                try
-                {
-                    if (ms.LastReplayedLevelNumber != null && ms.LastReplayedLevelNumber.HasValue)
-                        area = ms.LastReplayedLevelNumber.Value;
-                }
-                catch { }
+                if (TryGetNullable(() => ms.OreAmount, out long msOre))
+                    ore = (int)msOre;
+                if (TryGetNullable(() => ms.LastReplayedLevelNumber, out int msArea))
+                    area = msArea;
 
                 var rx = ms.State;
                 var st = rx != null ? rx.Value : null;
@@ -942,7 +950,7 @@ public class BridgeBehaviour : MonoBehaviour
                             if (pct < 0) pct = 0;
                             if (pct > 100) pct = 100;
                             allHps.Add(pct);
-                            if (mc.Position != null && mc.Position.HasValue)
+                            if (TryGetNullable(() => mc.Position, out int _pos))
                                 positioned.Add(pct);
                         }
                         var activeHps = positioned.Count > 0 ? positioned : allHps;
@@ -962,12 +970,12 @@ public class BridgeBehaviour : MonoBehaviour
                             avgHpPct = sumV / activeHps.Count;
                         }
                     }
-                    if (st.MazeLevelMasterId != null && st.MazeLevelMasterId.HasValue && db != null && db.MazeLevelsMaster != null)
+                    if (TryGetNullable(() => st.MazeLevelMasterId, out long mazeLvlId) && db != null && db.MazeLevelsMaster != null)
                     {
                         var lvlTable = db.MazeLevelsMaster;
-                        if (lvlTable.Contains(st.MazeLevelMasterId.Value))
+                        if (lvlTable.Contains(mazeLvlId))
                         {
-                            var ml = lvlTable[st.MazeLevelMasterId.Value];
+                            var ml = lvlTable[mazeLvlId];
                             if (ml != null)
                                 area = ml.LevelNumber;
                         }
@@ -1227,19 +1235,19 @@ public class BridgeBehaviour : MonoBehaviour
                         continue;
 
                     string towerKey;
-                    if (sm.Attribute == null || !sm.Attribute.HasValue)
+                    if (!TryGetNullable(() => sm.Attribute, out CharacterAttributes smAttr))
                     {
                         towerKey = "all_attributes";
                     }
                     else
                     {
-                        towerKey = sm.Attribute.Value switch
+                        towerKey = smAttr switch
                         {
                             CharacterAttributes.Aggressive => "aggressive",
                             CharacterAttributes.Smart => "smart",
                             CharacterAttributes.Shy => "shy",
                             CharacterAttributes.Cute => "cute",
-                            _ => sm.Attribute.Value.ToString().ToLowerInvariant()
+                            _ => smAttr.ToString().ToLowerInvariant()
                         };
                     }
 
@@ -1256,7 +1264,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                     int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
                     bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
-                    int? dailyLimit = (lm != null && lm.DailyTryCount != null && lm.DailyTryCount.HasValue) ? lm.DailyTryCount.Value : (int?)null;
+                    int? dailyLimit = (lm != null && TryGetNullable(() => lm.DailyTryCount, out int dlVal)) ? dlVal : (int?)null;
                     int dailyUsed = loc != null ? loc.DailyTryCount : 0;
                     int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
                     int clearedSeq = loc != null ? loc.ClearedSequence : 0;
@@ -1448,7 +1456,7 @@ public class BridgeBehaviour : MonoBehaviour
 
                 if (exLm != null)
                 {
-                    exDailyTryLimit = (exLm.DailyTryCount != null && exLm.DailyTryCount.HasValue) ? exLm.DailyTryCount.Value : (int?)null;
+                    exDailyTryLimit = TryGetNullable(() => exLm.DailyTryCount, out int exDlVal) ? exDlVal : (int?)null;
                     int exDailyUsed = 0;
                     if (db.Locations != null && db.Locations.Items != null)
                     {

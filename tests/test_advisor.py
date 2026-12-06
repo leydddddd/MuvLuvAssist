@@ -129,6 +129,9 @@ def test_maze_runner_direct_bridge_skips_without_waiting_for_visual_skip_button(
         def debug(self, _msg: str) -> None:
             pass
 
+        def update_panel(self, **_kw) -> None:
+            pass
+
     cfg = AppConfig()
     cfg.combat.auto_skip = True
     cfg.combat.skip_retry_sec = 1.5
@@ -170,6 +173,9 @@ def test_maze_runner_uses_memorydb_min_hp_without_ocr(monkeypatch):
             pass
 
         def debug(self, _msg: str) -> None:
+            pass
+
+        def update_panel(self, **_kw) -> None:
             pass
 
     cfg = AppConfig()
@@ -240,6 +246,9 @@ def test_select_relic_uses_memorydb_offered_relics_without_ocr():
         def debug(self, _msg: str) -> None:
             pass
 
+        def update_panel(self, **_kw) -> None:
+            pass
+
     cfg = AppConfig()
     cfg.relic_priority = ["NonExistentManualRelic"]
     runner = MazeRunner(cfg=cfg, window_ctrl=None, input_ctrl=_FakeInput(), ocr=None, logger=_DummyLogger())
@@ -292,6 +301,9 @@ def test_tuneup_phase_telemetry_exits_with_zero_tab_clicks_when_unaffordable():
         def debug(self, _msg: str) -> None:
             pass
 
+        def update_panel(self, **_kw) -> None:
+            pass
+
     cfg = TuneUpConfig(
         enabled=True,
         use_tracker=False,
@@ -328,3 +340,61 @@ def test_ui_graph_normalizes_1920x1080_buttons_without_double_scaling():
     click_x, click_y = scale_client_point(match.buttons["prepare"], (1920, 1080))
     assert click_x == 1720
     assert abs(click_y - 995) <= 1
+
+
+def test_maze_runner_promotes_black_frame_unknown_via_direct_bridge_ui_graph():
+    from PIL import Image
+    from muvluv_assist.win32.window import WindowInfo
+
+    clicks: list[tuple[int, int]] = []
+
+    class _FakeWin:
+        def find_window(self):
+            return WindowInfo(hwnd=1, pid=100, title="Muv-Luv Girls Garden X", client_size=(1920, 1080), iconic=False, foreground=False)
+
+        def capture_rgb(self, _hwnd):
+            # Simulates DX11 borderless fullscreen PrintWindow returning a black frame
+            return Image.new("RGB", (1920, 1080), (0, 0, 0))
+
+    class _FakeBridge:
+        def get_state(self):
+            return {"ok": True, "maze": {"area": 90, "phase": "NoActiveMaze"}}
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "width": 1920,
+                "height": 1080,
+                "buttons": [
+                    {"x": 1720, "y": 995, "text": "Prepare", "name": "PreparationButton", "path": "MazeLobby/PreparationButton"},
+                ],
+            }
+
+        def click_client(self, _hwnd, pt, _client_size):
+            clicks.append(pt)
+            return True
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+        def update_panel(self, **_kw) -> None:
+            pass
+
+    class _DummyOcr:
+        def read_text(self, _crop, **_kw):
+            return ""
+
+        def read_int(self, _crop, **_kw):
+            return None
+
+    cfg = AppConfig()
+    cfg.start_area.mode = "current"
+    runner = MazeRunner(cfg=cfg, window_ctrl=_FakeWin(), input_ctrl=_FakeBridge(), ocr=_DummyOcr(), logger=_DummyLogger())
+    action = runner.step_once()
+    assert runner.last_state.value == "LOBBY"
+    assert "Prepare" in action
+    assert len(clicks) == 1
