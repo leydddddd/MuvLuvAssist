@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import pytest
 
@@ -12,17 +13,20 @@ from muvluv_assist.activities.runner import ExtracurricularRunner
 from muvluv_assist.config import (
     AppConfig,
     CombatConfig,
+    EventConfig,
     ExercisesConfig,
     ExtracurricularConfig,
     RunnerConfig,
     SimulationConfig,
     StartAreaConfig,
+    TuneUpConfig,
     WindowConfig,
 )
 from muvluv_assist.exercises.runner import ExercisesRunner
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner
 from muvluv_assist.maze.states import ScreenState
+from muvluv_assist.maze.tuneup import TuneUpSpender, _detect_active_tab
 from muvluv_assist.maze.ui_graph import resolve_ui_graph
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
@@ -96,6 +100,7 @@ class BridgeSpyInput:
         self.step_idx = 0
         self.skip_result = skip_result
         self.button_clicks: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]] = []
+        self.button_click_texts: list[str] = []
         self.client_clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
         self.skip_calls = 0
 
@@ -115,6 +120,7 @@ class BridgeSpyInput:
         text: str = "",
     ) -> bool:
         self.button_clicks.append((path, fallback_canonical_xy, client_size))
+        self.button_click_texts.append(text)
         self.step_idx += 1
         return True
 
@@ -836,5 +842,316 @@ def test_extracurricular_runner_bridge_first_zero_ocr(tmp_path: Path):
             "Frame/UnderCenter/Buttons/Receive Button Variant",
             "Frame/UnderCenter/Buttons/Cancel Button Variant",
         ]
+    finally:
+        logger.close()
+
+
+def test_ui_graph_resolves_victory_and_defeat_from_last_battle_outcome():
+    result_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "interactable": True,
+            },
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1682,
+                "y": 943,
+                "interactable": True,
+            },
+        ],
+    }
+    m_win = resolve_ui_graph(result_ui, {"ok": True, "last_battle_outcome": "Victory"})
+    assert m_win.state == ScreenState.VICTORY
+    assert "next" in m_win.buttons
+
+    m_loss = resolve_ui_graph(result_ui, {"ok": True, "last_battle_outcome": "Defeat"})
+    assert m_loss.state == ScreenState.DEFEAT
+    assert "next" in m_loss.buttons
+
+    m_none = resolve_ui_graph(result_ui, {"ok": True, "last_battle_outcome": None})
+    assert m_none.state is None
+
+    m_absent = resolve_ui_graph(result_ui, None)
+    assert m_absent.state is None
+
+
+def test_sim_exercises_and_maze_handle_victory_defeat_zero_ocr(tmp_path: Path):
+    result_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "interactable": True,
+            },
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1682,
+                "y": 943,
+                "interactable": True,
+            },
+        ],
+    }
+    outcome_states = [
+        {"ok": True, "in_battle": False, "last_battle_outcome": "Victory", "maze": {"phase": "Battle", "area": 25}},
+        {"ok": True, "in_battle": False, "last_battle_outcome": "Defeat", "maze": {"phase": "Battle", "area": 25}},
+    ]
+
+    # SimulationRunner Victory + Defeat retry with 0 screenshots & 0 OCR
+    win_sim = SpyWindowController()
+    ocr_sim = SpyOcrEngine()
+    inp_sim = BridgeSpyInput(ui_sequence=[result_ui, result_ui], state_sequence=outcome_states)
+    logger_sim = AssistLogger(tmp_path / "sim_outcome")
+    try:
+        sim_runner = SimulationRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0),
+                simulation=SimulationConfig(max_defeat_retries=2),
+            ),
+            win_sim,  # type: ignore[arg-type]
+            inp_sim,  # type: ignore[arg-type]
+            ocr_sim,  # type: ignore[arg-type]
+            logger_sim,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert sim_runner.step_once() == "Victory -> Next"
+        assert sim_runner.step_once() == "Defeat -> retry"
+        assert win_sim.capture_calls == 0
+        assert ocr_sim.read_text_calls == 0
+        assert ocr_sim.read_int_calls == 0
+        assert [p for p, _, _ in inp_sim.button_clicks] == [
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+        ]
+    finally:
+        logger_sim.close()
+
+    # ExercisesRunner Victory + Defeat retry with 0 screenshots & 0 OCR
+    win_ex = SpyWindowController()
+    ocr_ex = SpyOcrEngine()
+    inp_ex = BridgeSpyInput(ui_sequence=[result_ui, result_ui], state_sequence=outcome_states)
+    logger_ex = AssistLogger(tmp_path / "ex_outcome")
+    try:
+        ex_runner = ExercisesRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0),
+                exercises=ExercisesConfig(max_defeat_retries=2),
+            ),
+            win_ex,  # type: ignore[arg-type]
+            inp_ex,  # type: ignore[arg-type]
+            ocr_ex,  # type: ignore[arg-type]
+            logger_ex,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert ex_runner.step_once() == "Victory -> Next"
+        assert ex_runner.step_once() == "Defeat -> retry"
+        assert win_ex.capture_calls == 0
+        assert ocr_ex.read_text_calls == 0
+        assert ocr_ex.read_int_calls == 0
+        assert [p for p, _, _ in inp_ex.button_clicks] == [
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+        ]
+    finally:
+        logger_ex.close()
+
+    # MazeRunner Victory + Defeat retry with 0 screenshots & 0 OCR
+    win_mz = SpyWindowController()
+    ocr_mz = SpyOcrEngine()
+    inp_mz = BridgeSpyInput(ui_sequence=[result_ui, result_ui], state_sequence=outcome_states)
+    logger_mz = AssistLogger(tmp_path / "mz_outcome")
+    try:
+        mz_runner = MazeRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0),
+                combat=CombatConfig(on_defeat="retry"),
+            ),
+            win_mz,  # type: ignore[arg-type]
+            inp_mz,  # type: ignore[arg-type]
+            ocr_mz,  # type: ignore[arg-type]
+            logger_mz,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert mz_runner.step_once() == "Victory -> Next"
+        assert mz_runner.step_once() == "Defeat -> retry"
+        assert win_mz.capture_calls == 0
+        assert ocr_mz.read_text_calls == 0
+        assert ocr_mz.read_int_calls == 0
+        assert [p for p, _, _ in inp_mz.button_clicks] == [
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+            "Safe Area/Center Anchor/Result Navigation/Next Button",
+        ]
+    finally:
+        logger_mz.close()
+
+
+def test_maze_runner_handles_event_decision_zero_ocr_with_escape_priority(tmp_path: Path):
+    event_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "buttons": [],
+    }
+    event_options = [
+        {"option_id": 1, "text": "Fight the Beta"},
+        {"option_id": 2, "text": "Take Ore"},
+        {"option_id": 3, "text": "Escape quietly"},
+    ]
+    state_normal = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "EncounterDecision",
+            "area": 25,
+            "ore": 100,
+            "min_hp_pct": 85,
+            "event_decision": {
+                "title": "Abandoned Depot",
+                "body": "Choose wisely",
+                "options": event_options,
+            },
+        },
+    }
+    state_low_hp = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "EncounterDecision",
+            "area": 25,
+            "ore": 100,
+            "min_hp_pct": 25,
+            "event_decision": {
+                "title": "Abandoned Depot",
+                "body": "Choose wisely",
+                "options": event_options,
+            },
+        },
+    }
+
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(
+        ui_sequence=[event_ui, event_ui],
+        state_sequence=[state_normal, state_low_hp],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        event=EventConfig(
+            priority=["Take Ore", "Escape", "Fight"],
+            escape_hp_threshold=40,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "maze_event_zero_ocr")
+    try:
+        runner = MazeRunner(
+            cfg,
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res_normal = runner.step_once()
+        assert res_normal == "Event -> Take Ore (MemoryDB)"
+        res_low_hp = runner.step_once()
+        assert res_low_hp == "Event -> Escape quietly (MemoryDB)"
+
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert inp.button_clicks == [("", None, None), ("", None, None)]
+        assert inp.button_click_texts == ["Take Ore", "Escape quietly"]
+    finally:
+        logger.close()
+
+
+def test_tuneup_spender_reads_live_tuneup_store_zero_ocr_and_falls_back(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    live_store_state = {
+        "ok": True,
+        "maze": {
+            "ore": 999,
+            "tuneup_store": {
+                "active": True,
+                "ore": 142,
+                "category": "TypeEquipment",
+                "magnification": "Times10",
+            },
+        },
+    }
+    inp = BridgeSpyInput(ui_sequence=[], state_sequence=[live_store_state])
+    ocr_spy = SpyOcrEngine(ocr_engine)
+    logger = AssistLogger(tmp_path / "tuneup_store_zero_ocr")
+    try:
+        spender = TuneUpSpender(
+            TuneUpConfig(),
+            ocr_spy,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+        )
+        assert spender.read_ore(None) == 142
+        assert spender._ore_source == "MemoryDB"
+        assert spender.read_multiplier(None) == "x10"
+        assert _detect_active_tab(None, live_state=live_store_state) == "Type Gear"
+        assert _detect_active_tab(
+            None,
+            live_state={"maze": {"tuneup_store": {"active": True, "category": "Artifact"}}},
+        ) == "Artifacts"
+        assert _detect_active_tab(
+            None,
+            live_state={"maze": {"tuneup_store": {"active": True, "category": "Mining"}}},
+        ) == "Mining"
+        assert _detect_active_tab(
+            None,
+            live_state={"maze": {"tuneup_store": {"active": True, "category": "Daily"}}},
+        ) == "Daily"
+        assert spender.read_multiplier(
+            None,
+            live_state={"maze": {"tuneup_store": {"active": True, "magnification": "Single"}}},
+        ) == "x1"
+        assert spender.read_multiplier(
+            None,
+            live_state={"maze": {"tuneup_store": {"active": True, "magnification": "Max"}}},
+        ) == "Max"
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+
+        # Fallback to OCR when tuneup_store is absent
+        img = Image.new("RGB", CANONICAL_SIZE, (185, 200, 220))
+        draw = ImageDraw.Draw(img)
+        font_lg = ImageFont.load_default(size=30)
+        font_sm = ImageFont.load_default(size=20)
+        draw.rectangle((1650, 45, 1860, 108), fill=(240, 245, 250))
+        draw.text((1740, 58), "321", fill=(30, 35, 45), font=font_lg)
+        draw.rectangle((1650, 152, 1785, 194), fill=(115, 130, 145))
+        draw.text((1695, 160), "x10", fill=(255, 255, 255), font=font_sm)
+        bgr = np.array(img)[:, :, ::-1].copy()
+
+        inp.state_sequence = [{"ok": True, "maze": {"ore": 999, "tuneup_store": None}}]
+        assert spender.read_ore(bgr) == 321
+        assert spender._ore_source == "OCR"
+        assert spender.read_multiplier(bgr) == "x10"
+        assert ocr_spy.read_int_calls >= 1
+        assert ocr_spy.read_text_calls >= 1
     finally:
         logger.close()

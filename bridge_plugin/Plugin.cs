@@ -38,6 +38,11 @@ public class Plugin : BasePlugin
     internal static volatile bool NoaDebuggerVisible = false;
     internal static volatile MemoryDB LiveMemoryDb = null;
     internal static volatile MazeStateService LiveMazeStateService = null;
+    internal static volatile object LiveTuneUpController = null;
+    internal static PropertyInfo TuneUpOreProp = null;
+    internal static PropertyInfo TuneUpCategoryProp = null;
+    internal static PropertyInfo TuneUpMagnificationProp = null;
+    internal static volatile string LastBattleOutcome = null;
     internal static volatile object LiveBattleController = null;
     internal static volatile object LiveHudOverseer = null;
     internal static MethodInfo HandleSkipMethod = null;
@@ -62,6 +67,7 @@ public class Plugin : BasePlugin
         PatchMemoryDb(_harmony);
         PatchMazeState(_harmony);
         PatchBattle(_harmony);
+        PatchTuneUpStore(_harmony);
 
         _cts = new CancellationTokenSource();
         _listener = new HttpListener();
@@ -103,16 +109,55 @@ public class Plugin : BasePlugin
 
     private static void PatchMazeState(Harmony harmony)
     {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         var postfix = new HarmonyMethod(typeof(MazeStatePatches), nameof(MazeStatePatches.CapturePostfix));
-        var init = typeof(MazeStateService).GetMethod("Initialize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-        if (init != null)
+
+        try
         {
-            harmony.Patch(init, postfix: postfix);
-            LogSource?.LogInfo("Harmony patched MazeStateService.Initialize");
+            var ctors = typeof(MazeStateService).GetConstructors(flags);
+            for (int i = 0; i < ctors.Length; i++)
+            {
+                var ctor = ctors[i];
+                var parms = ctor.GetParameters();
+                if (parms.Length == 1 && parms[0].ParameterType == typeof(IntPtr))
+                    continue;
+                try
+                {
+                    harmony.Patch(ctor, postfix: postfix);
+                    LogSource?.LogInfo($"Harmony patched MazeStateService..ctor({parms.Length} args)");
+                }
+                catch (Exception ex)
+                {
+                    LogSource?.LogWarning($"Failed to Harmony patch MazeStateService..ctor({parms.Length} args): {ex.Message}");
+                }
+            }
         }
-        else
+        catch (Exception ex)
         {
-            LogSource?.LogWarning("MazeStateService.Initialize not found for Harmony patch");
+            LogSource?.LogWarning("Failed to enumerate MazeStateService constructors: " + ex.Message);
+        }
+
+        string[] methodNames = { "Initialize", "GetState", "Publish", "PostStart" };
+        for (int i = 0; i < methodNames.Length; i++)
+        {
+            string mName = methodNames[i];
+            try
+            {
+                var method = typeof(MazeStateService).GetMethod(mName, flags);
+                if (method != null)
+                {
+                    harmony.Patch(method, postfix: postfix);
+                    LogSource?.LogInfo($"Harmony patched MazeStateService.{mName}");
+                }
+                else
+                {
+                    LogSource?.LogWarning($"MazeStateService.{mName} not found for Harmony patch");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSource?.LogWarning($"Failed to Harmony patch MazeStateService.{mName}: {ex.Message}");
+            }
         }
     }
 
@@ -169,6 +214,75 @@ public class Plugin : BasePlugin
         else
         {
             LogSource?.LogWarning("Assets.Battle.Overseers.HudOverseer not found in Battle assembly");
+        }
+
+        try
+        {
+            var rbType = battleAsm.GetType("Assets.Battle.Hud.ResultBackground");
+            var showMethod = rbType?.GetMethod("Show", flags);
+            if (showMethod != null)
+            {
+                harmony.Patch(showMethod, postfix: new HarmonyMethod(typeof(BattlePatches), nameof(BattlePatches.ResultBackgroundShowPostfix)));
+                LogSource?.LogInfo("Harmony patched ResultBackground.Show");
+            }
+            else
+            {
+                LogSource?.LogWarning("ResultBackground.Show not found for Harmony patch");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSource?.LogWarning("Failed to Harmony patch ResultBackground.Show: " + ex.Message);
+        }
+    }
+
+    private static void PatchTuneUpStore(Harmony harmony)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var tuType = typeof(MazeStateService).Assembly.GetType("Assets.GameUi.Maze.TuneUpStore.MazeTuneUpStoreController");
+        if (tuType == null)
+        {
+            LogSource?.LogWarning("MazeTuneUpStoreController not found in GameUi assembly");
+            return;
+        }
+        TuneUpOreProp = tuType.GetProperty("OreAmount", flags);
+        TuneUpCategoryProp = tuType.GetProperty("Category", flags);
+        TuneUpMagnificationProp = tuType.GetProperty("Magnification", flags);
+
+        try
+        {
+            var refresh = tuType.GetMethod("Refresh", flags);
+            if (refresh != null)
+            {
+                harmony.Patch(refresh, postfix: new HarmonyMethod(typeof(TuneUpStorePatches), nameof(TuneUpStorePatches.RefreshPostfix)));
+                LogSource?.LogInfo("Harmony patched MazeTuneUpStoreController.Refresh");
+            }
+            else
+            {
+                LogSource?.LogWarning("MazeTuneUpStoreController.Refresh not found for Harmony patch");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSource?.LogWarning("Failed to Harmony patch MazeTuneUpStoreController.Refresh: " + ex.Message);
+        }
+
+        try
+        {
+            var clear = tuType.GetMethod("Clear", flags);
+            if (clear != null)
+            {
+                harmony.Patch(clear, postfix: new HarmonyMethod(typeof(TuneUpStorePatches), nameof(TuneUpStorePatches.ClearPostfix)));
+                LogSource?.LogInfo("Harmony patched MazeTuneUpStoreController.Clear");
+            }
+            else
+            {
+                LogSource?.LogWarning("MazeTuneUpStoreController.Clear not found for Harmony patch");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSource?.LogWarning("Failed to Harmony patch MazeTuneUpStoreController.Clear: " + ex.Message);
         }
     }
 
@@ -1047,7 +1161,11 @@ public class BridgeBehaviour : MonoBehaviour
         var squadHpPcts = new List<int>();
         var relicIds = new List<long>();
         var offeredRelics = new List<object>();
+        var routeOptions = new List<object>();
+        object eventDecision = null;
+        var shopOptions = new List<object>();
         object tuneupPhase = null;
+        object tuneupStore = null;
         var tuneupLevels = new Dictionary<long, int>();
         var attemptsLeft = new Dictionary<string, int>();
         var simTowers = new Dictionary<string, object>();
@@ -1299,6 +1417,81 @@ public class BridgeBehaviour : MonoBehaviour
                             }
                         }
                         catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.tuneupPhase: " + ex.Message); }
+
+                        try
+                        {
+                            var routePhase = st.PhaseData.TryCast<Assets.Api.Client.RouteSelectionPhaseData>();
+                            if (routePhase != null && routePhase.Options != null)
+                            {
+                                for (int i = 0; i < routePhase.Options.Length; i++)
+                                {
+                                    var opt = routePhase.Options[i];
+                                    if (opt == null) continue;
+                                    routeOptions.Add(new
+                                    {
+                                        option_id = opt.OptionId,
+                                        type = opt.Type.ToString(),
+                                        description = opt.Description ?? "",
+                                        ore_amount = TryGetNullableInt(() => opt.OreAmount, out int rOre) ? rOre : (int?)null
+                                    });
+                                }
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.routePhase: " + ex.Message); }
+
+                        try
+                        {
+                            var evPhase = st.PhaseData.TryCast<Assets.Api.Client.EncounterDecisionPhaseData>();
+                            if (evPhase != null)
+                            {
+                                var evOpts = new List<object>();
+                                if (evPhase.Options != null)
+                                {
+                                    for (int i = 0; i < evPhase.Options.Length; i++)
+                                    {
+                                        var o = evPhase.Options[i];
+                                        if (o == null) continue;
+                                        evOpts.Add(new
+                                        {
+                                            option_id = o.OptionId,
+                                            text = o.Text ?? ""
+                                        });
+                                    }
+                                }
+                                eventDecision = new
+                                {
+                                    title = evPhase.Title ?? "",
+                                    body = evPhase.Body ?? "",
+                                    options = evOpts
+                                };
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.eventPhase: " + ex.Message); }
+
+                        try
+                        {
+                            var shopPhase = st.PhaseData.TryCast<Assets.Api.Client.ShopPhaseData>();
+                            if (shopPhase != null && shopPhase.Options != null)
+                            {
+                                for (int i = 0; i < shopPhase.Options.Length; i++)
+                                {
+                                    var so = shopPhase.Options[i];
+                                    if (so == null) continue;
+                                    shopOptions.Add(new
+                                    {
+                                        option_id = so.OptionId,
+                                        name = so.Name ?? "",
+                                        description = so.Description ?? "",
+                                        rarity = (int)so.Rarity,
+                                        price = so.Price,
+                                        price_discounted = TryGetNullableInt(() => so.PriceDiscounted, out int pd) ? pd : (int?)null,
+                                        is_purchased = so.IsPurchased,
+                                        category = so.Category.ToString()
+                                    });
+                                }
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.shopPhase: " + ex.Message); }
                     }
                 }
             }
@@ -1306,6 +1499,44 @@ public class BridgeBehaviour : MonoBehaviour
         catch (Exception ex)
         {
             Plugin.LogSource?.LogError("ReadStateJson.maze failed: " + ex.Message);
+        }
+
+        try
+        {
+            var tuCtrl = Plugin.LiveTuneUpController;
+            if (tuCtrl != null)
+            {
+                int? tuOre = null;
+                var oreRx = Plugin.TuneUpOreProp?.GetValue(tuCtrl);
+                if (oreRx != null)
+                {
+                    var oreVal = oreRx.GetType().GetProperty("Value")?.GetValue(oreRx);
+                    if (oreVal != null)
+                        tuOre = Convert.ToInt32(oreVal);
+                }
+
+                string tuCat = null;
+                var catRx = Plugin.TuneUpCategoryProp?.GetValue(tuCtrl);
+                if (catRx != null)
+                    tuCat = catRx.GetType().GetProperty("Value")?.GetValue(catRx)?.ToString();
+
+                string tuMag = null;
+                var magRx = Plugin.TuneUpMagnificationProp?.GetValue(tuCtrl);
+                if (magRx != null)
+                    tuMag = magRx.GetType().GetProperty("Value")?.GetValue(magRx)?.ToString();
+
+                tuneupStore = new
+                {
+                    active = true,
+                    ore = tuOre,
+                    category = tuCat,
+                    magnification = tuMag
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogWarning("ReadStateJson.tuneupStore: " + ex.Message);
         }
 
         try
@@ -1703,6 +1934,7 @@ public class BridgeBehaviour : MonoBehaviour
             memory_db_ready = dbReady,
             active_screen = activeScreen,
             in_battle = inBattle,
+            last_battle_outcome = Plugin.LastBattleOutcome,
             maze = new
             {
                 area,
@@ -1711,8 +1943,12 @@ public class BridgeBehaviour : MonoBehaviour
                 ore,
                 relic_ids = relicIds,
                 offered_relics = offeredRelics,
+                route_options = routeOptions,
+                event_decision = eventDecision,
+                shop_options = shopOptions,
                 tuneup_levels = tuneupLevels,
                 tuneup_phase = tuneupPhase,
+                tuneup_store = tuneupStore,
                 min_hp_pct = minHpPct,
                 avg_hp_pct = avgHpPct,
                 alive_count = aliveCount,
@@ -1946,14 +2182,20 @@ internal static class BattlePatches
     public static void BattleCapturePostfix(object __instance)
     {
         if (__instance != null)
+        {
             Plugin.LiveBattleController = __instance;
+            Plugin.LastBattleOutcome = null;
+        }
     }
 
     [HarmonyPostfix]
     public static void HudInitPostfix(object __instance)
     {
         if (__instance != null)
+        {
             Plugin.LiveHudOverseer = __instance;
+            Plugin.LastBattleOutcome = null;
+        }
     }
 
     [HarmonyPostfix]
@@ -1963,11 +2205,37 @@ internal static class BattlePatches
         Plugin.LiveBattleController = null;
     }
 
+    [HarmonyPostfix]
+    public static void ResultBackgroundShowPostfix(Assets.Api.Client.BattleOutcome __0)
+    {
+        try
+        {
+            Plugin.LastBattleOutcome = __0.ToString();
+        }
+        catch { }
+    }
+
     [HarmonyPrefix]
     public static void SetSkipAvaiabilityPrefix(ref bool __0)
     {
         if (Plugin.BypassSkipLock)
             __0 = true;
+    }
+}
+
+internal static class TuneUpStorePatches
+{
+    [HarmonyPostfix]
+    public static void RefreshPostfix(object __instance)
+    {
+        if (__instance != null)
+            Plugin.LiveTuneUpController = __instance;
+    }
+
+    [HarmonyPostfix]
+    public static void ClearPostfix()
+    {
+        Plugin.LiveTuneUpController = null;
     }
 }
 

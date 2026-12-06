@@ -854,13 +854,17 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
-        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
-        if frame_bgr is None:
-            return "WAIT"
+        live_maze = (self._tick_live_state or {}).get("maze") or {}
+        live_min_hp = live_maze.get("min_hp_pct")
+        effective_min_hp = (
+            live_min_hp
+            if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool)
+            else self._last_min_hp_pct
+        )
         event_cfg = self.cfg.event
         if (
-            self._last_min_hp_pct is not None
-            and self._last_min_hp_pct < self.cfg.event.escape_hp_threshold
+            effective_min_hp is not None
+            and effective_min_hp < self.cfg.event.escape_hp_threshold
         ):
             ordered = ["Escape"] + [
                 item
@@ -871,6 +875,51 @@ class MazeRunner:
                 priority=ordered,
                 escape_hp_threshold=self.cfg.event.escape_hp_threshold,
             )
+
+        ev_dec = live_maze.get("event_decision")
+        if (
+            isinstance(ev_dec, dict)
+            and isinstance(ev_dec.get("options"), list)
+            and ev_dec["options"]
+            and hasattr(self.input_ctrl, "click_button")
+        ):
+            opt_texts = [
+                str(opt.get("text") or "").strip()
+                for opt in ev_dec["options"]
+                if isinstance(opt, dict) and str(opt.get("text") or "").strip()
+            ]
+            chosen_text: str | None = None
+            for prio in event_cfg.priority:
+                pl = prio.strip().lower()
+                if not pl:
+                    continue
+                for text in opt_texts:
+                    if pl in text.lower():
+                        chosen_text = text
+                        break
+                if chosen_text is not None:
+                    break
+            if chosen_text is None and opt_texts:
+                chosen_text = opt_texts[0]
+
+            if chosen_text is not None:
+                try:
+                    clicked = bool(self.input_ctrl.click_button("", text=chosen_text))
+                except OSError as exc:
+                    self.logger.debug(
+                        f"[Run #{self.run_num}] Button click for event {chosen_text!r} failed: {exc!r} -> retrying next poll"
+                    )
+                    return "WAIT"
+                if clicked:
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                        f"[MemoryDB/UI] Event -> {chosen_text}"
+                    )
+                    return f"Event -> {chosen_text} (MemoryDB)"
+
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is None:
+            return "WAIT"
         xy, desc = choose_event_action(frame_bgr, self.ocr, event_cfg)
         if not self._click(hwnd, xy, client_size):
             return "WAIT"

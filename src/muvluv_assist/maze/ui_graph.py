@@ -390,7 +390,13 @@ def resolve_ui_graph(
     elif "leave" in mapped:
         inferred_state = ScreenState.SHOP
     elif ctx.has_result_nav and "next" in mapped:
-        inferred_state = None
+        outcome = str((state_payload or {}).get("last_battle_outcome") or "").strip().lower()
+        if outcome == "victory":
+            inferred_state = ScreenState.VICTORY
+        elif outcome == "defeat":
+            inferred_state = ScreenState.DEFEAT
+        else:
+            inferred_state = None
     elif in_battle or "skip" in mapped or active_screen == "battle":
         inferred_state = ScreenState.COMBAT
     elif (

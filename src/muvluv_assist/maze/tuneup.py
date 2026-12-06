@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import re
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -51,6 +51,19 @@ _TAB_ALIASES: dict[str, str] = {
     "mining": "Mining",
     "artifacts": "Artifacts",
     "artifact": "Artifacts",
+}
+
+_STORE_CATEGORY_MAP: dict[str, str] = {
+    "typeequipment": "Type Gear",
+    "mining": "Mining",
+    "artifact": "Artifacts",
+    "daily": "Daily",
+}
+
+_STORE_MAG_MAP: dict[str, str] = {
+    "single": "x1",
+    "times10": "x10",
+    "max": "Max",
 }
 
 _KNOWN_SUBTAB_INDEX: dict[str, int] = {
@@ -152,7 +165,19 @@ def _has_insufficient_ore_toast(bgr: np.ndarray) -> bool:
     return float(mask.mean()) >= 0.40
 
 
-def _detect_active_tab(bgr: np.ndarray) -> str | None:
+def _detect_active_tab(
+    bgr: np.ndarray | None,
+    live_state: dict[str, Any] | None = None,
+) -> str | None:
+    if isinstance(live_state, dict):
+        tu_store = (live_state.get("maze") or {}).get("tuneup_store")
+        if isinstance(tu_store, dict) and tu_store.get("active"):
+            cat = str(tu_store.get("category") or "").strip().lower()
+            mapped = _STORE_CATEGORY_MAP.get(cat)
+            if mapped is not None:
+                return mapped
+    if bgr is None:
+        return None
     for tab_name, (tx, ty) in TUNEUP_TAB_PTS.items():
         box = Box(tx - _TAB_HALF_W, ty - _TAB_HALF_H, tx + _TAB_HALF_W, ty + _TAB_HALF_H)
         if classify_button_color(bgr, box) == "cyan":
@@ -209,14 +234,29 @@ class TuneUpSpender:
         except Exception:
             return None
 
-    def read_ore(self, bgr: np.ndarray, live_state: dict[str, Any] | None = None) -> int | None:
+    def read_ore(
+        self, bgr: np.ndarray | None, live_state: dict[str, Any] | None = None
+    ) -> int | None:
         """Read the current Tatsumiya Ore balance.
 
-        On the Tune-up screen, ``MazeState.OreAmount`` in MemoryDB can remain frozen at the
-        end-of-run Ore obtained even after upgrades spend Ore. Read the live on-screen Ore
-        pill first when OCR is available, and fall back to MemoryDB if OCR cannot read it.
+        Prefers live ``MazeTuneUpStoreController`` telemetry (``maze.tuneup_store.ore``)
+        with zero OCR when available, falling back to OCR on the Ore pill and finally
+        to ``maze.ore`` in MemoryDB.
         """
-        if self.ocr is not None:
+        st = live_state if live_state is not None else self._get_live_state()
+        if isinstance(st, dict):
+            tu_store = (st.get("maze") or {}).get("tuneup_store")
+            if isinstance(tu_store, dict) and tu_store.get("active"):
+                live_store_ore = tu_store.get("ore")
+                if (
+                    isinstance(live_store_ore, int)
+                    and not isinstance(live_store_ore, bool)
+                    and live_store_ore >= 0
+                ):
+                    self._ore_source = "MemoryDB"
+                    return live_store_ore
+
+        if self.ocr is not None and bgr is not None:
             img = _validate_bgr(bgr)
             val = self.ocr.read_int(crop_canonical(img, ORE_PILL_BOX))
             if val is None:
@@ -227,17 +267,28 @@ class TuneUpSpender:
                 self._ore_source = "OCR"
                 return val
 
-        st = live_state if live_state is not None else self._get_live_state()
-        if st:
+        if isinstance(st, dict):
             maze_st = st.get("maze") or {}
             live_ore = maze_st.get("ore")
-            if isinstance(live_ore, int):
+            if isinstance(live_ore, int) and not isinstance(live_ore, bool):
                 self._ore_source = "MemoryDB"
                 return live_ore
         return None
 
-    def read_multiplier(self, bgr: np.ndarray) -> str:
+    def read_multiplier(
+        self, bgr: np.ndarray | None, live_state: dict[str, Any] | None = None
+    ) -> str:
         """Read and normalize the active Multiplier pill label (`x1`, `x10`, `Max`, etc.)."""
+        st = live_state if live_state is not None else self._get_live_state()
+        if isinstance(st, dict):
+            tu_store = (st.get("maze") or {}).get("tuneup_store")
+            if isinstance(tu_store, dict) and tu_store.get("active"):
+                mag = str(tu_store.get("magnification") or "").strip().lower()
+                mapped = _STORE_MAG_MAP.get(mag)
+                if mapped is not None:
+                    return mapped
+        if bgr is None or self.ocr is None:
+            return ""
         img = _validate_bgr(bgr)
         raw = self.ocr.read_text(crop_canonical(img, TUNEUP_MULT_TEXT_BOX))
         return _normalize_multiplier(raw)
@@ -409,7 +460,7 @@ class TuneUpSpender:
         if frame is None:
             return False
 
-        current = self.read_multiplier(frame)
+        current = self._read_live_multiplier(frame)
         if _multiplier_matches(current, target_label):
             return True
 
@@ -428,7 +479,7 @@ class TuneUpSpender:
             )
             if not clicked or frame is None:
                 return False
-            current = self.read_multiplier(frame)
+            current = self._read_live_multiplier(frame)
             if _multiplier_matches(current, target_label):
                 return True
 
@@ -473,7 +524,7 @@ class TuneUpSpender:
             self.logger.debug(f"[Tune-up] Unknown tab {tab_name!r}; skipping rule")
             return (frame, assumed_tab, False)
 
-        detected_tab = _detect_active_tab(frame)
+        detected_tab = _detect_active_tab(frame, live_state=self._get_live_state())
         current_tab = detected_tab if detected_tab is not None else assumed_tab
         if current_tab == canonical_tab:
             return (frame, canonical_tab, False)
@@ -489,11 +540,11 @@ class TuneUpSpender:
             if next_frame is None:
                 return (None, canonical_tab, True)
             frame = next_frame
-            detected_after = _detect_active_tab(frame)
+            detected_after = _detect_active_tab(frame, live_state=self._get_live_state())
             if detected_after is None or detected_after == canonical_tab:
                 return (frame, canonical_tab, True)
 
-        active = _detect_active_tab(frame)
+        active = _detect_active_tab(frame, live_state=self._get_live_state())
         if active is not None and active != canonical_tab:
             self.logger.debug(
                 f"[Tune-up] Failed to switch to tab '{canonical_tab}' (active='{active}')"
@@ -567,7 +618,7 @@ class TuneUpSpender:
         client_size: tuple[int, int],
         capture_fn: Callable[[], np.ndarray | None],
     ) -> tuple[bool, np.ndarray | None]:
-        current = self.read_multiplier(frame)
+        current = self._read_live_multiplier(frame)
         if _multiplier_matches(current, target_label):
             return (True, frame)
 
@@ -642,6 +693,18 @@ class TuneUpSpender:
         ):
             return self.read_ore(frame)
         return self.read_ore(frame, live_state=state)
+
+    def _read_live_multiplier(
+        self, frame: np.ndarray, live_state: dict[str, Any] | None = None
+    ) -> str:
+        """Read multiplier preferring live MemoryDB telemetry while preserving 1-arg test mocks."""
+        state = live_state if live_state is not None else self._get_live_state()
+        if (
+            state is None
+            or getattr(self.read_multiplier, "__func__", None) is not TuneUpSpender.read_multiplier
+        ):
+            return self.read_multiplier(frame)
+        return self.read_multiplier(frame, live_state=state)
 
     @staticmethod
     def _match_live_option(
@@ -846,7 +909,7 @@ class TuneUpSpender:
                 return_value=ore,
             )
 
-        assumed_tab: str | None = _detect_active_tab(frame)
+        assumed_tab: str | None = _detect_active_tab(frame, live_state=live_state)
         assumed_subtab: str | None = None
         daily_exhausted = False
         session_lvmax: set[tuple[str, str, str]] = set()
@@ -1201,7 +1264,7 @@ class TuneUpSpender:
 
             insufficient_cost = card.cost is not None and card.cost > ore
             if card.button_state == "not_enough" or insufficient_cost:
-                cur_mult = self.read_multiplier(frame)
+                cur_mult = self._read_live_multiplier(frame)
                 can_step_down = (
                     self.cfg.step_down_to_x1
                     and not stepped_down
