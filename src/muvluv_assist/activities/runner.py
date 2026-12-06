@@ -588,15 +588,23 @@ class ExtracurricularRunner:
                     )
                 elif (
                     self._tick_ui_match is not None
-                    and obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
-                    and self._tick_ui_match.state
-                    in (
-                        ScreenState.EXTRACURRICULAR,
-                        ScreenState.IDLE_ACTIVITY,
-                        ScreenState.OUTSIDE_MAZE,
+                    and self._tick_ui_match.state is not None
+                    and (
+                        obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
+                        or (
+                            obs.state == ScreenState.OUTSIDE_MAZE
+                            and self._tick_ui_match.state
+                            in (
+                                ScreenState.EXTRACURRICULAR,
+                                ScreenState.IDLE_ACTIVITY,
+                                ScreenState.OUTSIDE_MAZE,
+                            )
+                        )
                     )
                 ):
-                    if (
+                    if self._tick_ui_match.state == ScreenState.PROMO_POPUP:
+                        active_hdr = "UI Modal"
+                    elif (
                         obs.state == ScreenState.OUTSIDE_MAZE
                         and self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
                         and obs.header_text

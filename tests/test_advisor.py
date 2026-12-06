@@ -398,3 +398,302 @@ def test_maze_runner_promotes_black_frame_unknown_via_direct_bridge_ui_graph():
     assert runner.last_state.value == "LOBBY"
     assert "Prepare" in action
     assert len(clicks) == 1
+
+
+def test_ui_graph_screen_width_height_normalizes_and_records_button_paths():
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+    from muvluv_assist.win32.input import scale_client_point
+
+    ui_payload = {
+        "ok": True,
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "buttons": [
+            {
+                "x": 1720,
+                "y": 995,
+                "text": "Prepare",
+                "name": "PreparationButton",
+                "path": "MazeLobby/PreparationButton",
+            },
+        ],
+    }
+    match = resolve_ui_graph(ui_payload)
+    assert "prepare" in match.buttons
+    assert match.button_paths["prepare"] == "MazeLobby/PreparationButton"
+    canon_x, canon_y = match.buttons["prepare"]
+    assert canon_x == 1720
+    assert 932 <= canon_y <= 934
+    click_x, click_y = scale_client_point(match.buttons["prepare"], (1920, 1080))
+    assert click_x == 1720
+    assert abs(click_y - 995) <= 1
+
+
+def test_maze_runner_handle_lobby_prefers_click_button_by_path():
+    from muvluv_assist.maze.states import ScreenObservation, ScreenState
+    from muvluv_assist.maze.ui_graph import resolve_ui_graph
+
+    button_calls: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]] = []
+    coord_calls: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+
+    class _FakeBridge:
+        def click_button(self, path, fallback_canonical_xy=None, client_size=None):
+            button_calls.append((path, fallback_canonical_xy, client_size))
+            return True
+
+        def click_client(self, hwnd, pt, client_size):
+            coord_calls.append((hwnd, pt, client_size))
+            return True
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+        def update_panel(self, **_kw) -> None:
+            pass
+
+    cfg = AppConfig()
+    cfg.start_area.mode = "current"
+    runner = MazeRunner(cfg=cfg, window_ctrl=None, input_ctrl=_FakeBridge(), ocr=None, logger=_DummyLogger())
+    runner._tick_ui_match = resolve_ui_graph(
+        {
+            "ok": True,
+            "screen_width": 1920,
+            "screen_height": 1080,
+            "buttons": [
+                {
+                    "x": 1720,
+                    "y": 995,
+                    "text": "Prepare",
+                    "name": "PreparationButton",
+                    "path": "MazeLobby/PreparationButton",
+                }
+            ],
+        }
+    )
+    obs = ScreenObservation(state=ScreenState.LOBBY, area=90)
+    res = runner._handle_lobby(obs, hwnd=1, client_size=(1920, 1080), now=1.0, rgb_img=None)
+    assert res == "Lobby -> Prepare"
+    assert len(button_calls) == 1
+    assert button_calls[0][0] == "MazeLobby/PreparationButton"
+    assert button_calls[0][2] == (1920, 1080)
+    assert coord_calls == []
+
+
+def test_other_runners_promote_transition_black_frame_via_ui_graph():
+    from PIL import Image
+    from muvluv_assist.activities.runner import ExtracurricularRunner
+    from muvluv_assist.exercises.runner import ExercisesRunner
+    from muvluv_assist.simulation.runner import SimulationRunner
+    from muvluv_assist.win32.window import WindowInfo
+
+    class _DummyLogger:
+        def status(self, _msg: str) -> None:
+            pass
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+        def update_panel(self, **_kw) -> None:
+            pass
+
+    class _DummyOcr:
+        def read_text(self, _crop, **_kw):
+            return ""
+
+        def read_int(self, _crop, **_kw):
+            return None
+
+    class _BlackWin:
+        def find_window(self):
+            return WindowInfo(
+                hwnd=1,
+                pid=100,
+                title="Muv-Luv Girls Garden X",
+                iconic=False,
+                foreground=False,
+                client_size=(1920, 1080),
+            )
+
+        def capture_rgb(self, _hwnd):
+            return Image.new("RGB", (1920, 1080), (0, 0, 0))
+
+    class _SimBridge:
+        def __init__(self):
+            self.clicks = []
+
+        def get_state(self):
+            return {"ok": True}
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1080,
+                "buttons": [
+                    {
+                        "x": 960,
+                        "y": 540,
+                        "text": "1",
+                        "name": "Button Variant Attribute Aggressive",
+                        "path": "SimHub/Button Variant Attribute Aggressive",
+                    }
+                ],
+            }
+
+        def click_client(self, hwnd, pt, client_size):
+            self.clicks.append((hwnd, pt, client_size))
+            return True
+
+    cfg = AppConfig()
+    cfg.simulation.tower = "aggressive"
+    sim_bridge = _SimBridge()
+    sim_runner = SimulationRunner(
+        cfg=cfg,
+        window_ctrl=_BlackWin(),
+        input_ctrl=sim_bridge,
+        ocr=_DummyOcr(),
+        logger=_DummyLogger(),
+        hotkey_checker=lambda _vk: False,
+        sleep_fn=lambda _s: None,
+    )
+    sim_res = sim_runner.step_once()
+    assert sim_runner.last_state.value == "SIM_HUB"
+    assert sim_res == "Sim Hub -> aggressive"
+    assert len(sim_bridge.clicks) == 1
+
+    class _ExBridge(_SimBridge):
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1080,
+                "active_screen": "SchoolTacticalExercise",
+                "buttons": [
+                    {
+                        "x": 1693,
+                        "y": 880,
+                        "text": "Ready",
+                        "name": "Scale Button Variant Preparation",
+                        "path": "SchoolTacticalExercise/Scale Button Variant Preparation",
+                    }
+                ],
+            }
+
+    ex_bridge = _ExBridge()
+    ex_runner = ExercisesRunner(
+        cfg=cfg,
+        window_ctrl=_BlackWin(),
+        input_ctrl=ex_bridge,
+        ocr=_DummyOcr(),
+        logger=_DummyLogger(),
+        hotkey_checker=lambda _vk: False,
+        sleep_fn=lambda _s: None,
+    )
+    ex_res = ex_runner.step_once()
+    assert ex_runner.last_state.value == "EXERCISES"
+    assert ex_res == "Exercises -> Ready"
+    assert len(ex_bridge.clicks) == 1
+
+    class _ActBridge(_SimBridge):
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1080,
+                "buttons": [
+                    {
+                        "x": 1294,
+                        "y": 975,
+                        "text": "Collect All",
+                        "name": "Ok Button Variant",
+                        "path": "VolunteerWindow/Ok Button Variant",
+                    }
+                ],
+            }
+
+    act_bridge = _ActBridge()
+    act_runner = ExtracurricularRunner(
+        cfg=cfg,
+        window_ctrl=_BlackWin(),
+        input_ctrl=act_bridge,
+        ocr=_DummyOcr(),
+        logger=_DummyLogger(),
+        hotkey_checker=lambda _vk: False,
+        sleep_fn=lambda _s: None,
+    )
+    act_res = act_runner.step_once()
+    assert act_runner.last_state.value == "EXTRACURRICULAR"
+    assert act_res == "Extracurricular -> Collect All"
+    assert len(act_bridge.clicks) == 1
+
+
+def test_maze_runner_logs_rate_limited_warn_on_missing_window_or_capture():
+    from muvluv_assist.win32.window import WindowInfo
+
+    statuses: list[str] = []
+
+    class _RecordingLogger:
+        def status(self, msg: str) -> None:
+            statuses.append(msg)
+
+        def debug(self, _msg: str) -> None:
+            pass
+
+        def update_panel(self, **_kw) -> None:
+            pass
+
+        def save_stall_frame(self, _img, _tag):
+            from pathlib import Path
+            return Path("stall.png")
+
+    class _MissingWin:
+        def find_window(self):
+            return None
+
+    cfg = AppConfig()
+    cfg.runner.stall_timeout_sec = 999.0
+    runner = MazeRunner(
+        cfg=cfg,
+        window_ctrl=_MissingWin(),
+        input_ctrl=None,
+        ocr=None,
+        logger=_RecordingLogger(),
+        hotkey_checker=lambda _vk: False,
+        sleep_fn=lambda _s: None,
+    )
+    assert runner.step_once() == "WAIT"
+    assert runner.step_once() == "WAIT"
+    assert len([s for s in statuses if "[WARN]" in s and "not found" in s]) == 1
+
+    statuses.clear()
+
+    class _NoCaptureWin:
+        def find_window(self):
+            return WindowInfo(
+                hwnd=1,
+                pid=100,
+                title="Muv-Luv",
+                iconic=False,
+                foreground=False,
+                client_size=(1920, 1080),
+            )
+
+        def capture_rgb(self, _hwnd):
+            return None
+
+    runner2 = MazeRunner(
+        cfg=cfg,
+        window_ctrl=_NoCaptureWin(),
+        input_ctrl=None,
+        ocr=None,
+        logger=_RecordingLogger(),
+        hotkey_checker=lambda _vk: False,
+        sleep_fn=lambda _s: None,
+    )
+    assert runner2.step_once() == "WAIT"
+    assert runner2.step_once() == "WAIT"
+    assert len([s for s in statuses if "[WARN]" in s and "capture" in s]) == 1

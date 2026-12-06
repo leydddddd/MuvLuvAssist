@@ -323,6 +323,23 @@ public class Plugin : BasePlugin
                 return;
             }
 
+            if (ctx.Request.HttpMethod == "POST" && path == "/click_button")
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding ?? Encoding.UTF8);
+                var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                string hPath = root.TryGetProperty("path", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString() : "";
+                int x = root.TryGetProperty("x", out var xp) && xp.ValueKind == JsonValueKind.Number ? xp.GetInt32() : 0;
+                int y = root.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number ? yp.GetInt32() : 0;
+
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Queue.Enqueue(new PendingRequest("click_button", x, y, 20, tcs, hPath));
+                var json = await tcs.Task.ConfigureAwait(false);
+                await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                return;
+            }
+
             await WriteJsonAsync(ctx.Response, 404, "{\"error\":\"not found\"}").ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -355,14 +372,16 @@ internal sealed class PendingRequest
     public readonly int X;
     public readonly int Y;
     public readonly int HoldMs;
+    public readonly string Path;
     public readonly TaskCompletionSource<string> Completion;
 
-    public PendingRequest(string kind, int x, int y, int holdMs, TaskCompletionSource<string> completion)
+    public PendingRequest(string kind, int x, int y, int holdMs, TaskCompletionSource<string> completion, string path = null)
     {
         Kind = kind;
         X = x;
         Y = y;
         HoldMs = holdMs;
+        Path = path;
         Completion = completion;
     }
 }
@@ -453,6 +472,16 @@ public class BridgeBehaviour : MonoBehaviour
                     var json = InvokeBattleSkipJson();
                     req.Completion.TrySetResult(json);
                 }
+                else if (req.Kind == "click_button")
+                {
+                    var (clicked, targetName) = DispatchClickButton(req.Path, req.X, req.Y);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        clicked,
+                        target = targetName
+                    });
+                    req.Completion.TrySetResult(json);
+                }
                 else
                 {
                     var (clicked, targetName) = DispatchClick(req.X, req.Y);
@@ -516,6 +545,48 @@ public class BridgeBehaviour : MonoBehaviour
         ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerUpHandler);
         ExecuteEvents.ExecuteHierarchy(hitGo, pointer, ExecuteEvents.pointerClickHandler);
         return (true, hitGo.name);
+    }
+
+    private static (bool clicked, string target) DispatchClickButton(string hierarchyPath, int fallbackX, int fallbackY)
+    {
+        if (!string.IsNullOrEmpty(hierarchyPath))
+        {
+            var es = EventSystem.current;
+            var btns = UnityEngine.Object.FindObjectsOfType<Button>(false);
+            if (btns != null)
+            {
+                for (int i = 0; i < btns.Length; i++)
+                {
+                    var btn = btns[i];
+                    if (btn == null || !btn.gameObject.activeInHierarchy || !btn.isActiveAndEnabled || !btn.interactable)
+                        continue;
+                    string hPath = BuildHierarchyPath(btn.transform, 4);
+                    if (!string.Equals(hPath, hierarchyPath, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (es != null)
+                    {
+                        var pointer = new PointerEventData(es)
+                        {
+                            button = PointerEventData.InputButton.Left
+                        };
+                        var go = btn.gameObject;
+                        pointer.pointerPress = ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerDownHandler);
+                        ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerUpHandler);
+                        ExecuteEvents.ExecuteHierarchy(go, pointer, ExecuteEvents.pointerClickHandler);
+                    }
+                    else
+                    {
+                        btn.onClick?.Invoke();
+                    }
+                    return (true, btn.gameObject.name);
+                }
+            }
+        }
+
+        if (fallbackX > 0 && fallbackY > 0)
+            return DispatchClick(fallbackX, fallbackY);
+        return (false, null);
     }
 
     private static string ReadRosterJson()
@@ -1230,63 +1301,70 @@ public class BridgeBehaviour : MonoBehaviour
                 var masters = db.SimulationsMaster.Items;
                 for (int i = 0; i < masters.Count; i++)
                 {
-                    var sm = masters[i];
-                    if (sm == null)
-                        continue;
-
-                    string towerKey;
-                    if (!TryGetNullable(() => sm.Attribute, out CharacterAttributes smAttr))
-                    {
-                        towerKey = "all_attributes";
-                    }
-                    else
-                    {
-                        towerKey = smAttr switch
-                        {
-                            CharacterAttributes.Aggressive => "aggressive",
-                            CharacterAttributes.Smart => "smart",
-                            CharacterAttributes.Shy => "shy",
-                            CharacterAttributes.Cute => "cute",
-                            _ => smAttr.ToString().ToLowerInvariant()
-                        };
-                    }
-
-                    LocationMaster lm = null;
                     try
                     {
-                        if (db.LocationsMaster != null && db.LocationsMaster.Contains(sm.LocationMasterId))
-                            lm = db.LocationsMaster[sm.LocationMasterId];
+                        var sm = masters[i];
+                        if (sm == null)
+                            continue;
+
+                        string towerKey;
+                        if (!TryGetNullable(() => sm.Attribute, out CharacterAttributes smAttr))
+                        {
+                            towerKey = "all_attributes";
+                        }
+                        else
+                        {
+                            towerKey = smAttr switch
+                            {
+                                CharacterAttributes.Aggressive => "aggressive",
+                                CharacterAttributes.Smart => "smart",
+                                CharacterAttributes.Shy => "shy",
+                                CharacterAttributes.Cute => "cute",
+                                _ => smAttr.ToString().ToLowerInvariant()
+                            };
+                        }
+
+                        LocationMaster lm = null;
+                        try
+                        {
+                            if (db.LocationsMaster != null && db.LocationsMaster.Contains(sm.LocationMasterId))
+                                lm = db.LocationsMaster[sm.LocationMasterId];
+                        }
+                        catch { }
+
+                        locByMasterId.TryGetValue(sm.LocationMasterId, out var loc);
+                        simById.TryGetValue(sm.Id, out var sim);
+
+                        int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
+                        bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
+                        int? dailyLimit = (lm != null && TryGetNullable(() => lm.DailyTryCount, out int dlVal)) ? dlVal : (int?)null;
+                        int dailyUsed = loc != null ? loc.DailyTryCount : 0;
+                        int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
+                        int clearedSeq = loc != null ? loc.ClearedSequence : 0;
+                        int currentStage = loc != null ? (clearedSeq + 1) : (sim != null ? sim.CurrentStage : 1);
+
+                        if (remaining.HasValue)
+                            attemptsLeft[towerKey] = remaining.Value;
+
+                        simTowers[towerKey] = new
+                        {
+                            simulation_id = sm.Id,
+                            location_master_id = sm.LocationMasterId,
+                            name = sm.Name,
+                            current_stage = currentStage,
+                            cleared_sequence = clearedSeq,
+                            daily_try_limit = dailyLimit,
+                            daily_try_used = dailyUsed,
+                            attempts_left = remaining,
+                            day_of_week_flags = dayFlags,
+                            is_open_today = isOpenToday,
+                            sequence_updated_at = loc != null ? SafeIsoDate(loc.SequenceUpdatedAt) : null
+                        };
                     }
-                    catch { }
-
-                    locByMasterId.TryGetValue(sm.LocationMasterId, out var loc);
-                    simById.TryGetValue(sm.Id, out var sim);
-
-                    int dayFlags = lm != null ? (int)lm.DayOfWeekFlags : 0;
-                    bool isOpenToday = (dayFlags == 0) || ((dayFlags & todayFlag) != 0);
-                    int? dailyLimit = (lm != null && TryGetNullable(() => lm.DailyTryCount, out int dlVal)) ? dlVal : (int?)null;
-                    int dailyUsed = loc != null ? loc.DailyTryCount : 0;
-                    int? remaining = dailyLimit.HasValue ? Math.Max(0, dailyLimit.Value - dailyUsed) : (int?)null;
-                    int clearedSeq = loc != null ? loc.ClearedSequence : 0;
-                    int currentStage = loc != null ? (clearedSeq + 1) : (sim != null ? sim.CurrentStage : 1);
-
-                    if (remaining.HasValue)
-                        attemptsLeft[towerKey] = remaining.Value;
-
-                    simTowers[towerKey] = new
+                    catch (Exception ex)
                     {
-                        simulation_id = sm.Id,
-                        location_master_id = sm.LocationMasterId,
-                        name = sm.Name,
-                        current_stage = currentStage,
-                        cleared_sequence = clearedSeq,
-                        daily_try_limit = dailyLimit,
-                        daily_try_used = dailyUsed,
-                        attempts_left = remaining,
-                        day_of_week_flags = dayFlags,
-                        is_open_today = isOpenToday,
-                        sequence_updated_at = loc != null ? SafeIsoDate(loc.SequenceUpdatedAt) : null
-                    };
+                        Plugin.LogSource?.LogWarning($"ReadStateJson.simulation master[{i}]: {ex.Message}");
+                    }
                 }
             }
         }

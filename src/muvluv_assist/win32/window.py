@@ -398,57 +398,64 @@ class CtypesWin32Api:
 
         title_filter = title.strip().lower()
         fg_hwnd = self.get_foreground()
-        matches: list[tuple[int, WindowInfo]] = []
 
-        def _enum_cb(hwnd_val: int | None, _lparam: int) -> bool:
-            try:
-                if not hwnd_val:
-                    return True
-                hwnd_int = int(hwnd_val)
-                hwnd_w = wintypes.HWND(hwnd_int)
-                if not self._user32.IsWindowVisible(hwnd_w):
-                    return True
+        def _collect_matches(active_title_filter: str) -> list[tuple[int, WindowInfo]]:
+            found: list[tuple[int, WindowInfo]] = []
 
-                pid_val = wintypes.DWORD(0)
-                self._user32.GetWindowThreadProcessId(hwnd_w, ctypes.byref(pid_val))
-                if int(pid_val.value) not in pids:
-                    return True
+            def _enum_cb(hwnd_val: int | None, _lparam: int) -> bool:
+                try:
+                    if not hwnd_val:
+                        return True
+                    hwnd_int = int(hwnd_val)
+                    hwnd_w = wintypes.HWND(hwnd_int)
+                    if not self._user32.IsWindowVisible(hwnd_w):
+                        return True
 
-                win_title = self._get_window_text(hwnd_w)
-                if title_filter and title_filter not in win_title.lower():
-                    return True
+                    pid_val = wintypes.DWORD(0)
+                    self._user32.GetWindowThreadProcessId(hwnd_w, ctypes.byref(pid_val))
+                    if int(pid_val.value) not in pids:
+                        return True
 
-                win_class = self._get_class_name(hwnd_w)
-                client_size = self._get_client_size(hwnd_w)
-                iconic = bool(self._user32.IsIconic(hwnd_w))
+                    win_title = self._get_window_text(hwnd_w)
+                    if active_title_filter and active_title_filter not in win_title.lower():
+                        return True
 
-                score = 0
-                if title_filter and win_title.lower() == title_filter:
-                    score += 4
-                if win_class == "UnityWndClass":
-                    score += 2
-                if client_size[0] > 0 and client_size[1] > 0:
-                    score += 1
+                    win_class = self._get_class_name(hwnd_w)
+                    client_size = self._get_client_size(hwnd_w)
+                    iconic = bool(self._user32.IsIconic(hwnd_w))
 
-                matches.append(
-                    (
-                        score,
-                        WindowInfo(
-                            hwnd=hwnd_int,
-                            pid=int(pid_val.value),
-                            title=win_title,
-                            iconic=iconic,
-                            foreground=(fg_hwnd == hwnd_int),
-                            client_size=client_size,
-                        ),
+                    score = 0
+                    if active_title_filter and win_title.lower() == active_title_filter:
+                        score += 4
+                    if win_class == "UnityWndClass":
+                        score += 2
+                    if client_size[0] > 0 and client_size[1] > 0:
+                        score += 1
+
+                    found.append(
+                        (
+                            score,
+                            WindowInfo(
+                                hwnd=hwnd_int,
+                                pid=int(pid_val.value),
+                                title=win_title,
+                                iconic=iconic,
+                                foreground=(fg_hwnd == hwnd_int),
+                                client_size=client_size,
+                            ),
+                        )
                     )
-                )
-            except Exception:
+                except Exception:
+                    return True
                 return True
-            return True
 
-        cb = WNDENUMPROC(_enum_cb)
-        self._user32.EnumWindows(cb, 0)
+            cb = WNDENUMPROC(_enum_cb)
+            self._user32.EnumWindows(cb, 0)
+            return found
+
+        matches = _collect_matches(title_filter)
+        if not matches and title_filter:
+            matches = _collect_matches("")
         if not matches:
             return None
         matches.sort(key=lambda pair: pair[0], reverse=True)

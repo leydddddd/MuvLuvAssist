@@ -29,6 +29,7 @@ class UiNodeMatch:
     buttons: dict[str, tuple[int, int]] = field(default_factory=dict)
     raw_by_text: dict[str, tuple[int, int]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    button_paths: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,8 @@ def _parse_int_text(txt: str) -> int | None:
 def _extract_entries_and_context(
     btns: list[Any],
     screen_size: tuple[int, int] | None = None,
-) -> tuple[list[tuple[int, int, str, str, str]], _UiContext]:
-    entries: list[tuple[int, int, str, str, str]] = []
+) -> tuple[list[tuple[int, int, str, str, str, str]], _UiContext]:
+    entries: list[tuple[int, int, str, str, str, str]] = []
     has_auto_party = False
     has_volunteer_window = False
     has_volunteer_bulk = False
@@ -87,8 +88,9 @@ def _extract_entries_and_context(
             y = int(round(y * scale_y))
         txt = str(b.get("text") or "").strip().lower()
         name = str(b.get("name") or "").strip().lower()
-        path = str(b.get("path") or "").strip().lower()
-        entries.append((x, y, txt, name, path))
+        raw_path = str(b.get("path") or "").strip()
+        path = raw_path.lower()
+        entries.append((x, y, txt, name, path, raw_path))
 
         if "autopartywindow" in path or "autopartymodalframe" in path:
             has_auto_party = True
@@ -139,24 +141,44 @@ def resolve_ui_graph(
         return UiNodeMatch(state=None)
 
     btns = ui_payload.get("buttons") or []
-    sw = ui_payload.get("width")
-    sh = ui_payload.get("height")
+    sw = ui_payload.get("screen_width") or ui_payload.get("width")
+    sh = ui_payload.get("screen_height") or ui_payload.get("height")
     screen_size = (
         (int(sw), int(sh))
-        if isinstance(sw, int) and isinstance(sh, int) and sw > 0 and sh > 0
+        if isinstance(sw, int)
+        and not isinstance(sw, bool)
+        and isinstance(sh, int)
+        and not isinstance(sh, bool)
+        and sw > 0
+        and sh > 0
         else None
     )
     entries, ctx = _extract_entries_and_context(btns, screen_size=screen_size)
 
     by_text: dict[str, tuple[int, int]] = {}
     mapped: dict[str, tuple[int, int]] = {}
+    button_paths: dict[str, str] = {}
+
+    def _set_btn(key: str, pt: tuple[int, int], raw_path: str) -> None:
+        mapped[key] = pt
+        if raw_path:
+            button_paths[key] = raw_path
+        else:
+            button_paths.pop(key, None)
+
+    def _setdefault_btn(key: str, pt: tuple[int, int], raw_path: str) -> None:
+        if key not in mapped:
+            mapped[key] = pt
+            if raw_path:
+                button_paths[key] = raw_path
+
     sim_tower_stages: dict[str, int] = {}
     sim_stages: list[int] = []
     volunteer_cards_count = 0
     volunteer_refresh_cost: int | None = None
     idle_time_saving_cost: int | None = None
 
-    for x, y, txt, name, path in entries:
+    for x, y, txt, name, path, raw_path in entries:
         if txt and txt not in by_text:
             by_text[txt] = (x, y)
 
@@ -172,7 +194,7 @@ def resolve_ui_graph(
 
         if name in _SIM_TOWER_BUTTON_NAMES:
             tower_key = _SIM_TOWER_BUTTON_NAMES[name]
-            mapped.setdefault(f"sim_tower_{tower_key}", (x, y))
+            _setdefault_btn(f"sim_tower_{tower_key}", (x, y), raw_path)
             if txt.isdigit():
                 sim_tower_stages[tower_key] = int(txt)
         elif "simulatestageselectioncell" in name and txt.isdigit():
@@ -180,68 +202,68 @@ def resolve_ui_graph(
         elif name == "scale button variant preparation" or (
             ctx.has_exercises_ui and txt == "ready"
         ):
-            mapped.setdefault("exercises_ready", (x, y))
+            _setdefault_btn("exercises_ready", (x, y), raw_path)
         elif name == "scale button variant exchange" or (
             ctx.has_exercises_ui and txt == "exchange"
         ):
-            mapped.setdefault("exercises_exchange", (x, y))
+            _setdefault_btn("exercises_exchange", (x, y), raw_path)
         elif name == "scale button variant ranking" or "scale button variant ranking" in path:
-            mapped.setdefault("exercises_ranking", (x, y))
+            _setdefault_btn("exercises_ranking", (x, y), raw_path)
         elif "center/middleright/container/rightarrow" in path or (
             ctx.has_exercises_ui and name == "rightarrow"
         ):
-            mapped.setdefault("exercises_right_arrow", (x, y))
+            _setdefault_btn("exercises_right_arrow", (x, y), raw_path)
         elif "preparation scale button" in name or (txt == "ready" and not ctx.has_exercises_ui):
-            mapped.setdefault("sim_ready", (x, y))
+            _setdefault_btn("sim_ready", (x, y), raw_path)
         elif txt == "deploy" or "sortie scale button" in name:
-            mapped.setdefault("sim_deploy", (x, y))
+            _setdefault_btn("sim_deploy", (x, y), raw_path)
         elif txt == "auto" or "autopartybutton" in name:
-            mapped.setdefault("sim_auto", (x, y))
+            _setdefault_btn("sim_auto", (x, y), raw_path)
         elif "iconcontainer/image (1)/scale button" in path:
-            mapped.setdefault("auto_attack", (x, y))
+            _setdefault_btn("auto_attack", (x, y), raw_path)
         elif "iconcontainer/image (2)/scale button" in path:
-            mapped.setdefault("auto_defense", (x, y))
+            _setdefault_btn("auto_defense", (x, y), raw_path)
         elif "iconcontainer/image (3)/scale button" in path:
-            mapped.setdefault("auto_balance", (x, y))
+            _setdefault_btn("auto_balance", (x, y), raw_path)
         elif "autopartywindow" in path and "checkboxbutton" in name:
-            mapped.setdefault("auto_memory_checkbox", (x, y))
+            _setdefault_btn("auto_memory_checkbox", (x, y), raw_path)
         elif txt == "cancel" and "cancel button variant" in name:
-            mapped.setdefault("auto_cancel", (x, y))
+            _setdefault_btn("auto_cancel", (x, y), raw_path)
         elif name == "mining" or "questtop/container/mining" in path:
-            mapped.setdefault("quest_extracurricular", (x, y))
+            _setdefault_btn("quest_extracurricular", (x, y), raw_path)
         elif name == "tacticexercises" or "questtop/container/tacticexercises" in path:
-            mapped.setdefault("quest_exercises", (x, y))
+            _setdefault_btn("quest_exercises", (x, y), raw_path)
         elif (
             name == "idleactivitybutton variant"
             or "idleactivitybuttoncontainer/idleactivitybutton" in path
         ):
-            mapped.setdefault("home_idle_activity", (x, y))
+            _setdefault_btn("home_idle_activity", (x, y), raw_path)
         elif "result navigation/home button" in path:
-            mapped.setdefault("result_home", (x, y))
+            _setdefault_btn("result_home", (x, y), raw_path)
         elif name == "homebutton" or "footerframe/homebuttoncontainer/homebutton" in path:
-            mapped.setdefault("home_tab", (x, y))
+            _setdefault_btn("home_tab", (x, y), raw_path)
         elif txt == "collect all" or (is_volunteer_btn and name == "ok button variant"):
-            mapped.setdefault("volunteer_collect_all", (x, y))
+            _setdefault_btn("volunteer_collect_all", (x, y), raw_path)
         elif txt == "do all" or (is_volunteer_btn and name == "custom first button"):
-            mapped.setdefault("volunteer_do_all", (x, y))
+            _setdefault_btn("volunteer_do_all", (x, y), raw_path)
         elif (
             name == "scale button variant update"
             or "updatecontainer/scale button variant update" in path
         ):
-            mapped.setdefault("volunteer_refresh", (x, y))
+            _setdefault_btn("volunteer_refresh", (x, y), raw_path)
             parsed = _parse_int_text(txt)
             if parsed is not None:
                 volunteer_refresh_cost = parsed
         elif is_bulk_btn and txt == "ok":
-            mapped["volunteer_bulk_ok"] = (x, y)
+            _set_btn("volunteer_bulk_ok", (x, y), raw_path)
         elif is_bulk_btn and txt == "close":
-            mapped["volunteer_bulk_cancel"] = (x, y)
+            _set_btn("volunteer_bulk_cancel", (x, y), raw_path)
         elif ctx.has_volunteer_bulk and not is_reward_btn and not is_volunteer_btn and txt == "ok":
-            mapped.setdefault("volunteer_bulk_ok", (x, y))
+            _setdefault_btn("volunteer_bulk_ok", (x, y), raw_path)
         elif (
             ctx.has_volunteer_bulk and not is_reward_btn and not is_volunteer_btn and txt == "close"
         ):
-            mapped.setdefault("volunteer_bulk_cancel", (x, y))
+            _setdefault_btn("volunteer_bulk_cancel", (x, y), raw_path)
         elif (
             is_volunteer_btn
             or (
@@ -251,13 +273,13 @@ def resolve_ui_graph(
                 and not is_reward_btn
             )
         ) and txt == "close":
-            mapped.setdefault("volunteer_close", (x, y))
+            _setdefault_btn("volunteer_close", (x, y), raw_path)
         elif name == "receive button variant" or (
             (is_idle_btn or (ctx.has_idle_activity and not is_reward_btn)) and txt == "collect"
         ):
-            mapped.setdefault("idle_collect", (x, y))
+            _setdefault_btn("idle_collect", (x, y), raw_path)
         elif name == "timesaving button variant" or "timesaving button variant" in path:
-            mapped.setdefault("idle_time_saving", (x, y))
+            _setdefault_btn("idle_time_saving", (x, y), raw_path)
             parsed = _parse_int_text(txt)
             if parsed is not None:
                 idle_time_saving_cost = parsed
@@ -265,55 +287,57 @@ def resolve_ui_graph(
             is_idle_btn
             or (ctx.has_idle_activity and not ctx.has_reward_modal and not is_reward_btn)
         ) and txt == "close":
-            mapped.setdefault("idle_close", (x, y))
+            _setdefault_btn("idle_close", (x, y), raw_path)
         elif txt == "prepare" or "preparationbutton" in path:
-            mapped.setdefault("prepare", (x, y))
+            _setdefault_btn("prepare", (x, y), raw_path)
         elif txt == "explore":
-            mapped.setdefault("explore", (x, y))
+            _setdefault_btn("explore", (x, y), raw_path)
         elif txt == "skip" or name == "skip button" or "navigation hud/skip button" in path:
-            mapped.setdefault("skip", (x, y))
+            _setdefault_btn("skip", (x, y), raw_path)
         elif txt == "select route":
-            mapped.setdefault("select_route", (x, y))
+            _setdefault_btn("select_route", (x, y), raw_path)
         elif txt == "take ore":
-            mapped.setdefault("take_ore", (x, y))
+            _setdefault_btn("take_ore", (x, y), raw_path)
         elif txt == "rest" and ("rest" in name or "rest" in path):
-            mapped.setdefault("rest", (x, y))
+            _setdefault_btn("rest", (x, y), raw_path)
         elif txt == "leave":
-            mapped.setdefault("leave", (x, y))
+            _setdefault_btn("leave", (x, y), raw_path)
         elif txt == "done":
-            mapped.setdefault("done", (x, y))
+            _setdefault_btn("done", (x, y), raw_path)
         elif txt == "next" or name == "next button":
-            mapped.setdefault("next", (x, y))
+            _setdefault_btn("next", (x, y), raw_path)
         elif name == "backbutton" or "headerui/lefttop/title/backbutton" in path:
-            mapped.setdefault("back", (x, y))
+            _setdefault_btn("back", (x, y), raw_path)
         elif txt == "quest" or "questbutton" in name:
-            mapped.setdefault("quest_tab", (x, y))
+            _setdefault_btn("quest_tab", (x, y), raw_path)
         elif txt == "simulate battle":
-            mapped.setdefault("simulate_battle", (x, y))
+            _setdefault_btn("simulate_battle", (x, y), raw_path)
         elif is_reward_btn and txt in ("close", "ok"):
-            mapped["popup_close"] = (x, y)
+            _set_btn("popup_close", (x, y), raw_path)
         elif txt in ("close", "ok"):
-            mapped.setdefault("popup_close", (x, y))
+            _setdefault_btn("popup_close", (x, y), raw_path)
         elif "dialogclosebutton" in name:
-            mapped.setdefault("close_x", (x, y))
+            _setdefault_btn("close_x", (x, y), raw_path)
         elif ("left" in name or "prev" in name) and (
             "arrow" in name or "area" in path or "lobby" in path or "select" in path
         ):
-            mapped.setdefault("arrow_left", (x, y))
+            _setdefault_btn("arrow_left", (x, y), raw_path)
         elif "right" in name and (
             "arrow" in name or "area" in path or "lobby" in path or "select" in path
         ):
-            mapped.setdefault("arrow_right", (x, y))
+            _setdefault_btn("arrow_right", (x, y), raw_path)
 
     if "close_x" in mapped:
+        close_pt = mapped["close_x"]
+        close_path = button_paths.get("close_x", "")
         if ctx.has_reward_modal:
-            mapped.setdefault("popup_close", mapped["close_x"])
+            _setdefault_btn("popup_close", close_pt, close_path)
         elif ctx.has_volunteer_window or ctx.has_volunteer_bulk:
-            mapped.setdefault("volunteer_close", mapped["close_x"])
+            _setdefault_btn("volunteer_close", close_pt, close_path)
         elif ctx.has_idle_activity:
-            mapped.setdefault("idle_close", mapped["close_x"])
+            _setdefault_btn("idle_close", close_pt, close_path)
         elif not ctx.has_auto_party:
-            mapped.setdefault("popup_close", mapped["close_x"])
+            _setdefault_btn("popup_close", close_pt, close_path)
 
     metadata: dict[str, Any] = {}
     if sim_tower_stages:
@@ -382,4 +406,5 @@ def resolve_ui_graph(
         buttons=mapped,
         raw_by_text=by_text,
         metadata=metadata,
+        button_paths=button_paths,
     )

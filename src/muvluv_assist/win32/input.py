@@ -6,7 +6,7 @@ import json
 import time
 import urllib.error
 import urllib.request
-from typing import Protocol
+from typing import Any, Protocol
 
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.win32.window import INPUT, CtypesWin32Api, InputApi
@@ -383,6 +383,47 @@ class DirectBridgeInputController:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise RuntimeError(
                 f"Direct Bridge unreachable at {self.bridge_url}/click: {exc}. "
+                "Ensure the game is running with the bridge plugin loaded."
+            ) from exc
+
+        self._last_click_time = time.monotonic()
+        return bool(body.get("clicked", False))
+
+    def click_button(
+        self,
+        path: str,
+        fallback_canonical_xy: tuple[int, int] | None = None,
+        client_size: tuple[int, int] | None = None,
+    ) -> bool:
+        """Click a live Unity Button by hierarchy `path` via `POST /click_button`."""
+        now = time.monotonic()
+        if _is_cooldown_active(self._last_click_time, self.cooldown_sec, now):
+            return False
+
+        body_data: dict[str, Any] = {"path": str(path)}
+        if (
+            fallback_canonical_xy is not None
+            and client_size is not None
+            and client_size[0] > 0
+            and client_size[1] > 0
+        ):
+            cx, cy = scale_client_point(fallback_canonical_xy, client_size, self.canonical_size)
+            body_data["x"] = cx
+            body_data["y"] = cy
+
+        payload = json.dumps(body_data).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.bridge_url}/click_button",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"Direct Bridge unreachable at {self.bridge_url}/click_button: {exc}. "
                 "Ensure the game is running with the bridge plugin loaded."
             ) from exc
 

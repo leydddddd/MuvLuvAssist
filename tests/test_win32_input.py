@@ -633,3 +633,135 @@ def test_direct_bridge_get_state_and_roster_with_fallback(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
     assert ctrl.get_state() is None
     assert ctrl.get_roster() is None
+
+
+def test_direct_bridge_click_button_posts_path_and_fallback_coords(monkeypatch):
+    import json
+    import urllib.error
+    from muvluv_assist.win32.input import DirectBridgeInputController
+
+    posted = []
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        posted.append((req.full_url, json.loads(req.data.decode("utf-8")), timeout))
+        return FakeResp(b'{"clicked": true, "target": "PreparationButton"}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    t = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: t[0])
+    ctrl = DirectBridgeInputController(cooldown_sec=0.5, mouse_down_ms=20, timeout_sec=1.5)
+    assert (
+        ctrl.click_button(
+            "MazeLobby/PreparationButton",
+            fallback_canonical_xy=(960, 506),
+            client_size=(1280, 675),
+        )
+        is True
+    )
+    assert len(posted) == 1
+    assert posted[0][0] == "http://127.0.0.1:8766/click_button"
+    assert posted[0][1] == {
+        "path": "MazeLobby/PreparationButton",
+        "x": 640,
+        "y": 337,
+    }
+    # Cooldown suppresses immediate repeat
+    assert (
+        ctrl.click_button(
+            "MazeLobby/PreparationButton",
+            fallback_canonical_xy=(960, 506),
+            client_size=(1280, 675),
+        )
+        is False
+    )
+    t[0] = 101.0
+
+    def fail_urlopen(req, timeout=0):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
+    with pytest.raises(RuntimeError, match="Direct Bridge unreachable"):
+        ctrl.click_button("MazeLobby/PreparationButton")
+
+
+def test_ctypes_find_target_falls_back_to_process_and_unity_class_when_title_mismatches(monkeypatch):
+    windows = [
+        (101, 4242, True, "HelperOverlay", "Static", (400, 300)),
+        (202, 4242, True, "マブラヴ ガールズガーデンX", "UnityWndClass", (1920, 1080)),
+    ]
+    win_by_hwnd = {w[0]: w for w in windows}
+
+    class FakeUser32:
+        def SetProcessDPIAware(self):
+            return 1
+
+        def GetForegroundWindow(self):
+            return 202
+
+        def EnumWindows(self, cb, lparam):
+            for hwnd, *_ in windows:
+                if not cb(hwnd, lparam):
+                    break
+            return 1
+
+        def IsWindowVisible(self, hwnd_w):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            return 1 if (w and w[2]) else 0
+
+        def GetWindowThreadProcessId(self, hwnd_w, pid_ptr):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            if w and pid_ptr:
+                pid_ptr._obj.value = w[1]
+            return 1
+
+        def GetWindowTextLengthW(self, hwnd_w):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            return len(w[3]) if w else 0
+
+        def GetWindowTextW(self, hwnd_w, buf, _size):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            title = w[3] if w else ""
+            buf.value = title
+            return len(title)
+
+        def GetClassNameW(self, hwnd_w, buf, _size):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            cls_name = w[4] if w else ""
+            buf.value = cls_name
+            return len(cls_name)
+
+        def GetClientRect(self, hwnd_w, rect_ptr):
+            w = win_by_hwnd.get(int(hwnd_w.value))
+            if not w:
+                return 0
+            rect = rect_ptr._obj
+            rect.left = 0
+            rect.top = 0
+            rect.right = w[5][0]
+            rect.bottom = w[5][1]
+            return 1
+
+        def IsIconic(self, _hwnd_w):
+            return 0
+
+    api = CtypesWin32Api(user32=FakeUser32(), gdi32=SimpleNamespace(), kernel32=SimpleNamespace())
+    monkeypatch.setattr(api, "_find_pids_by_name", lambda _proc: {4242})
+
+    found = api.find_target("MuvLuvGGX.exe", "MUV-LUV GIRLS GARDEN X")
+    assert found is not None
+    assert found.hwnd == 202
+    assert found.title == "マブラヴ ガールズガーデンX"
+    assert found.client_size == (1920, 1080)

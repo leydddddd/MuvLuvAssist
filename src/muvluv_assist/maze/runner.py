@@ -187,6 +187,8 @@ class MazeRunner:
         self._area_adjust_steps: int = 0
         self._combat_wait_logged: bool = False
         self._unknown_wait_logged: bool = False
+        self._window_missing_logged: bool = False
+        self._capture_failed_logged: bool = False
         self._empty_route_polls: int = 0
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
@@ -258,6 +260,33 @@ class MazeRunner:
             )
         return clicked
 
+    def _click_ui_key(
+        self,
+        hwnd: int,
+        key: str,
+        fallback_canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> tuple[bool, str]:
+        ui_match = self._tick_ui_match
+        ui_pt = ui_match.buttons.get(key) if ui_match is not None else None
+        btn_path = ui_match.button_paths.get(key) if ui_match is not None else None
+        fallback_pt = ui_pt or fallback_canonical_xy
+
+        if btn_path and hasattr(self.input_ctrl, "click_button"):
+            try:
+                clicked = bool(
+                    self.input_ctrl.click_button(btn_path, fallback_pt, client_size)
+                )
+                return clicked, "UI"
+            except OSError as exc:
+                self.logger.debug(
+                    f"[Run #{self.run_num}] Transient button click error for {btn_path!r} ({exc}) -> retrying"
+                )
+                return False, "UI"
+
+        src = "UI" if ui_pt is not None else "OCR"
+        return self._click(hwnd, fallback_pt, client_size), src
+
     def _check_stall(self, now: float, rgb_img: Any | None, tag: str) -> bool:
         if self.unknown_since is None:
             self.unknown_since = now
@@ -307,10 +336,10 @@ class MazeRunner:
             or "info" in hdr_lower
             or "ui modal" in hdr_lower
         )
-        target_xy = ui_close_pt or (PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X)
-        btn_src = "UI" if ui_close_pt is not None else "OCR"
+        fallback_xy = PROMO_OK_CENTER if use_ok_center else PROMO_CLOSE_X
+        clicked, btn_src = self._click_ui_key(hwnd, "popup_close", fallback_xy, client_size)
         btn_label = "OK" if (use_ok_center or ui_close_pt is not None) else "X"
-        if not self._click(hwnd, target_xy, client_size):
+        if not clicked:
             return "WAIT"
         self.logger.status(
             f"[Run #{self.run_num} | Promo] [{btn_src}] Dismissed {obs.header_text or 'popup'} -> clicked {btn_label}"
@@ -397,13 +426,8 @@ class MazeRunner:
             )
             return "Nav -> MAZE DIVE"
 
-        quest_pt = (
-            self._tick_ui_match.buttons.get("quest_tab")
-            if self._tick_ui_match is not None
-            else None
-        )
-        btn_src = "UI" if quest_pt is not None else "OCR"
-        if not self._click(hwnd, quest_pt or BOTTOM_NAV_QUEST_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "quest_tab", BOTTOM_NAV_QUEST_PT, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
             f"[Run #{self.run_num} | Nav] [{btn_src}] Outside Maze ({obs.header_text or '?'}) -> clicking Quest tab"
@@ -446,17 +470,14 @@ class MazeRunner:
                     self.stopped = True
                     return "STOP"
                 arrow_key = "arrow_right" if obs.area < target_area else "arrow_left"
-                ui_arrow_pt = (
-                    self._tick_ui_match.buttons.get(arrow_key)
-                    if self._tick_ui_match is not None
-                    else None
-                )
-                arrow_pt = ui_arrow_pt or (
+                fallback_arrow = (
                     LOBBY_ARROW_RIGHT_PT if obs.area < target_area else LOBBY_ARROW_LEFT_PT
                 )
-                btn_src = "UI" if ui_arrow_pt is not None else "OCR"
                 arrow_sym = ">" if obs.area < target_area else "<"
-                if not self._click(hwnd, arrow_pt, client_size):
+                clicked, btn_src = self._click_ui_key(
+                    hwnd, arrow_key, fallback_arrow, client_size
+                )
+                if not clicked:
                     return "WAIT"
                 self._area_adjust_steps += 1
                 self.logger.status(
@@ -466,13 +487,8 @@ class MazeRunner:
                 return f"Start Area {obs.area:03d} -> {target_area:03d} ({arrow_sym})"
 
         self._area_adjust_steps = 0
-        prepare_pt = (
-            self._tick_ui_match.buttons.get("prepare")
-            if self._tick_ui_match is not None
-            else None
-        )
-        btn_src = "UI" if prepare_pt is not None else "OCR"
-        if not self._click(hwnd, prepare_pt or LOBBY_PREPARE_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "prepare", LOBBY_PREPARE_PT, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
             f"[Run #{self.run_num} | Area {self._area_str()}] [{self._area_source}/{btn_src}] Start Area verified: {self._area_str()} -> clicking Prepare"
@@ -496,13 +512,8 @@ class MazeRunner:
         self._last_skip_click_at = None
         self._last_min_hp_pct = None
         self._enforce_battle_pacing()
-        explore_pt = (
-            self._tick_ui_match.buttons.get("explore")
-            if self._tick_ui_match is not None
-            else None
-        )
-        btn_src = "UI" if explore_pt is not None else "OCR"
-        if not self._click(hwnd, explore_pt or PREP_EXPLORE_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "explore", PREP_EXPLORE_PT, client_size)
+        if not clicked:
             return "WAIT"
         self._last_battle_at = self._monotonic()
         self.logger.status(
@@ -544,13 +555,10 @@ class MazeRunner:
                     or (now - self._last_skip_click_at) >= self.cfg.combat.skip_retry_sec
                 )
                 if ready:
-                    skip_pt = (
-                        self._tick_ui_match.buttons.get("skip")
-                        if self._tick_ui_match is not None
-                        else None
+                    clicked, btn_src = self._click_ui_key(
+                        hwnd, "skip", COMBAT_SKIP_BOX.center, client_size
                     )
-                    btn_src = "UI" if skip_pt is not None else "OCR"
-                    if self._click(hwnd, skip_pt or COMBAT_SKIP_BOX.center, client_size):
+                    if clicked:
                         self._last_skip_click_at = now
                         self._combat_wait_logged = False
                         self.logger.status(
@@ -584,8 +592,8 @@ class MazeRunner:
         )
         if next_pt is None and not has_pink_cta_bottom_right(bgr):
             return "WAIT"
-        btn_src = "UI" if next_pt is not None else "OCR"
-        if not self._click(hwnd, next_pt or _NEXT_CTA_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
             f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] VICTORY -> clicking Next"
@@ -605,10 +613,11 @@ class MazeRunner:
             self.stopped = True
             return "STOP"
 
-        if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+        clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
-            f"[Run #{self.run_num} | Area {self._area_str()}] DEFEAT (on_defeat='retry') -> returning to Lobby"
+            f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] DEFEAT (on_defeat='retry') -> returning to Lobby"
         )
         return "Defeat -> retry"
 
@@ -745,18 +754,14 @@ class MazeRunner:
             squad_size=squad_size,
             relic_count=len(live_relics) if isinstance(live_relics, list) else 0,
         )
-        select_pt = (
-            self._tick_ui_match.buttons.get("select_route")
-            if self._tick_ui_match is not None
-            else None
-        )
-        btn_src = "UI" if select_pt is not None else "OCR"
-
         if chosen is None:
             self._empty_route_polls += 1
             if self._empty_route_polls < 3:
                 return "WAIT"
-            if not self._click(hwnd, select_pt or ROUTE_SELECT_BTN_PT, client_size):
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
+            )
+            if not clicked:
                 return "WAIT"
             self._empty_route_polls = 0
             self.logger.status(
@@ -777,7 +782,10 @@ class MazeRunner:
 
         if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
             self._enforce_battle_pacing()
-        if not self._click(hwnd, select_pt or ROUTE_SELECT_BTN_PT, client_size):
+        clicked, btn_src = self._click_ui_key(
+            hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
+        )
+        if not clicked:
             return "WAIT"
         if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
             self._last_battle_at = self._monotonic()
@@ -1010,9 +1018,16 @@ class MazeRunner:
         now = self._monotonic()
         info = self.window_ctrl.find_window()
         if info is None:
+            if not self._window_missing_logged:
+                self._window_missing_logged = True
+                self.logger.status(
+                    f"[WARN] Game window not found (process={self.cfg.window.process_name!r}, "
+                    f"title={self.cfg.window.window_title!r}) -> waiting"
+                )
             if self._check_stall(now, None, "window_missing"):
                 return "STOP"
             return "WAIT"
+        self._window_missing_logged = False
 
         if info.iconic and hasattr(self.window_ctrl, "wake_and_send_back"):
             try:
@@ -1025,9 +1040,15 @@ class MazeRunner:
 
         rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
         if rgb_img is None:
+            if not self._capture_failed_logged:
+                self._capture_failed_logged = True
+                self.logger.status(
+                    f"[WARN] Window capture returned no frame (hwnd={info.hwnd}, title={info.title!r}) -> waiting"
+                )
             if self._check_stall(now, None, "capture_failed"):
                 return "STOP"
             return "WAIT"
+        self._capture_failed_logged = False
 
         client_size = (
             info.client_size

@@ -314,7 +314,7 @@ class SimulationRunner:
     ) -> str:
         self._hub_unopened_tower = None
         self._hub_unopened_clicks = 0
-        if "quest" in obs.header_text.lower():
+        if "quest" in obs.header_text.lower() or self._ui_btn("simulate_battle") is not None:
             sim_btn = self._ui_btn("simulate_battle") or (
                 self._tick_ui_match.raw_by_text.get("simulate battle")
                 if self._tick_ui_match is not None
@@ -723,11 +723,9 @@ class SimulationRunner:
                         ore=obs.ore,
                         header_text="UI Modal",
                     )
-                elif obs.state == ScreenState.UNKNOWN and self._tick_ui_match.state in (
-                    ScreenState.SIM_HUB,
-                    ScreenState.SIM_STAGE,
-                    ScreenState.QUEST_PREP,
-                    ScreenState.OUTSIDE_MAZE,
+                elif (
+                    obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
+                    and self._tick_ui_match.state is not None
                 ):
                     obs = ScreenObservation(
                         state=self._tick_ui_match.state,

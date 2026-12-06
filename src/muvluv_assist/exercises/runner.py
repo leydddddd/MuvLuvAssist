@@ -640,7 +640,24 @@ class ExercisesRunner:
                     )
                 if (
                     self._tick_ui_match is not None
-                    and obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
+                    and obs.state in (ScreenState.UNKNOWN, ScreenState.TRANSITION)
+                    and self._tick_ui_match.state is not None
+                ):
+                    active_hdr = (
+                        "UI Modal"
+                        if self._tick_ui_match.state == ScreenState.PROMO_POPUP
+                        else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
+                    )
+                    return ScreenObservation(
+                        state=self._tick_ui_match.state,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text=active_hdr,
+                    )
+                if (
+                    self._tick_ui_match is not None
+                    and obs.state == ScreenState.OUTSIDE_MAZE
                     and self._tick_ui_match.state
                     in (
                         ScreenState.EXERCISES,
@@ -651,8 +668,7 @@ class ExercisesRunner:
                 ):
                     active_hdr = (
                         obs.header_text
-                        if obs.state == ScreenState.OUTSIDE_MAZE
-                        and self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
+                        if self._tick_ui_match.state == ScreenState.OUTSIDE_MAZE
                         and obs.header_text
                         else str((self._tick_ui_payload or {}).get("active_screen") or "UI Graph")
                     )
