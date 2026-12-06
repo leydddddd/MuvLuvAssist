@@ -1687,3 +1687,122 @@ def test_daily_exchange_limits_partial_exhaustion_keeps_remaining_subtabs():
     assert [(r.sub_tab, r.item) for r, _, _ in planned] == [
         ("Skill Report II", "Aggressive Skill Report II"),
     ]
+
+
+def test_match_card_rule_normalizes_roman_ii_and_single_card_daily_disk_fallback(
+    tmp_path: Path,
+):
+    from muvluv_assist.maze.tuneup import _match_card_rule
+
+    for ocr_variant in (
+        "Aggressive Skill Report Il",
+        "Aggressive Skill Report 11",
+        "Aggressive Skill Report \u2161",
+        "Aggressive Skill Report 2",
+    ):
+        cards = [
+            TuneUpCard(
+                title=ocr_variant,
+                level_text="Today's Limit: 5/5",
+                button_state="action",
+                button_xy=(600, 300),
+                cost=20,
+            )
+        ]
+        matched = _match_card_rule(cards, "Aggressive Skill Report II")
+        assert matched is not None
+        assert matched.title == ocr_variant
+
+    # Single-card Daily sub-tab fallback when OCR misreads short "Disk" as "Oisk"
+    dummy_frame = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+    class _DailyDiskOcr:
+        def read_text(self, _bgr, enhance: bool = True) -> str:
+            return ""
+
+        def read_int(self, _bgr) -> int | None:
+            return None
+
+    class _DiskUiInput:
+        def __init__(self) -> None:
+            self.button_clicks: list[tuple[str, str]] = []
+            self.client_clicks: list[tuple[int, int]] = []
+            self._ore = 100
+
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": self._ore,
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": self._ore,
+                        "category": "Daily",
+                        "magnification": "Single",
+                    },
+                },
+            }
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1013,
+                "buttons": [
+                    {
+                        "name": "DiskTab",
+                        "path": "TuneUp/SubTabs/Disk",
+                        "text": "Disk",
+                        "x": 840,
+                        "y": 175,
+                        "interactable": True,
+                    }
+                ],
+            }
+
+        def click_button(self, path, fallback_canonical_xy=None, client_size=None, text=""):
+            self.button_clicks.append((path, text))
+            return True
+
+        def click_client(self, hwnd, canonical_xy, client_size):
+            self.client_clicks.append(canonical_xy)
+            self._ore = 0
+            return True
+
+    cfg = TuneUpConfig(
+        enabled=True,
+        spend_mode="single",
+        use_tracker=False,
+        sweep_type_gear_fallback=False,
+        priority_queue=[TuneUpRule(tab="Daily", sub_tab="Disk", item="Disk")],
+    )
+    logger = _make_logger(tmp_path)
+    inp = _DiskUiInput()
+    try:
+        spender = TuneUpSpender(
+            cfg,
+            _DailyDiskOcr(),  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+        oisk_card = TuneUpCard(
+            title="Oisk",
+            level_text="Stock: 10",
+            button_state="action",
+            button_xy=(777, 333),
+            cost=50,
+        )
+        spender.inspect_cards = lambda _bgr: [oisk_card]  # type: ignore[method-assign]
+        spender.read_daily_limit = lambda _bgr: (1, 1)  # type: ignore[method-assign]
+
+        remaining = spender.run_spend_session(101, CANONICAL_SIZE, lambda: dummy_frame)
+    finally:
+        logger.close()
+
+    assert remaining == 0
+    assert inp.button_clicks == [("TuneUp/SubTabs/Disk", "Disk")]
+    assert inp.client_clicks == [(777, 333), TUNEUP_DONE_PT]
+

@@ -319,7 +319,11 @@ def resolve_ui_graph(
             _setdefault_btn("back", (x, y), raw_path)
         elif txt == "quest" or "questbutton" in name:
             _setdefault_btn("quest_tab", (x, y), raw_path)
-        elif txt == "simulate battle":
+        elif (
+            txt == "simulate battle"
+            or name == "simulate"
+            or "questtop/container/simulate" in path
+        ):
             _setdefault_btn("simulate_battle", (x, y), raw_path)
         elif (
             txt == "maze dive"

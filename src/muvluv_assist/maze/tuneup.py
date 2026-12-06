@@ -17,6 +17,7 @@ from muvluv_assist.maze.tuneup_tracker import TuneUpTracker, parse_level_ratio
 from muvluv_assist.vision.matcher import classify_button_color, is_transition_frame
 from muvluv_assist.vision.ocr import OcrEngine, parse_int, parse_ratio
 from muvluv_assist.vision.roi import (
+    CANONICAL_SIZE,
     ORE_PILL_BOX,
     TUNEUP_CARD_SLOTS,
     TUNEUP_DAILY_LIMIT_BOX,
@@ -127,6 +128,14 @@ def _normalize_subtab(text: str) -> str:
     return collapsed
 
 
+def _normalize_card_title(text: str) -> str:
+    cleaned = text.replace("\u2161", "ii").replace("\u2160", "i")
+    collapsed = _normalize_text(cleaned)
+    collapsed = re.sub(r"(?<=\s)(?:il|li|ll|11|2)$", "ii", collapsed)
+    collapsed = re.sub(r"(?<=\s)[l1]$", "i", collapsed)
+    return collapsed
+
+
 def _canonical_tab_name(tab: str) -> str | None:
     return _TAB_ALIASES.get(_normalize_text(tab))
 
@@ -186,14 +195,14 @@ def _detect_active_tab(
 
 
 def _match_card_rule(cards: list[TuneUpCard], item_name: str) -> TuneUpCard | None:
-    target = _normalize_text(item_name)
+    target = _normalize_card_title(item_name)
     if not target:
         return None
     for card in cards:
-        if _normalize_text(card.title) == target:
+        if _normalize_card_title(card.title) == target:
             return card
     for card in cards:
-        title = _normalize_text(card.title)
+        title = _normalize_card_title(card.title)
         if title and (target in title or title in target):
             return card
     return None
@@ -565,6 +574,74 @@ class TuneUpSpender:
             return (frame, assumed_subtab)
 
         target_norm = _normalize_subtab(sub_tab)
+        if (
+            self.input_ctrl is not None
+            and hasattr(self.input_ctrl, "get_ui")
+            and hasattr(self.input_ctrl, "click_button")
+        ):
+            try:
+                ui_payload = self.input_ctrl.get_ui()
+            except Exception:
+                ui_payload = None
+            if isinstance(ui_payload, dict) and ui_payload.get("ok"):
+                sw = ui_payload.get("screen_width") or ui_payload.get("width")
+                sh = ui_payload.get("screen_height") or ui_payload.get("height")
+                for btn in ui_payload.get("buttons") or []:
+                    if not isinstance(btn, dict):
+                        continue
+                    if btn.get("interactable") is False:
+                        continue
+                    raw_text = str(btn.get("text") or "").strip()
+                    if not raw_text or _normalize_subtab(raw_text) != target_norm:
+                        continue
+                    btn_path = str(btn.get("path") or "").strip()
+                    bx = btn.get("x")
+                    by = btn.get("y")
+                    fallback_xy: tuple[int, int] | None = None
+                    if isinstance(bx, int) and isinstance(by, int):
+                        if (
+                            isinstance(sw, int)
+                            and not isinstance(sw, bool)
+                            and isinstance(sh, int)
+                            and not isinstance(sh, bool)
+                            and sw > 0
+                            and sh > 0
+                            and (sw, sh) != CANONICAL_SIZE
+                        ):
+                            bx = int(round(bx * CANONICAL_SIZE[0] / float(sw)))
+                            by = int(round(by * CANONICAL_SIZE[1] / float(sh)))
+                        fallback_xy = (bx, by)
+                    self.logger.debug(
+                        f"[Tune-up] Selecting sub-tab '{sub_tab}' via UI button {btn_path!r}"
+                    )
+                    clicked = False
+                    try:
+                        clicked = bool(
+                            self.input_ctrl.click_button(
+                                btn_path, fallback_xy, client_size, text=raw_text
+                            )
+                        )
+                        if not clicked:
+                            cooldown_sec = float(
+                                getattr(self.input_ctrl, "cooldown_sec", 0.0) or 0.0
+                            )
+                            if self._settle_sec > 0.0 or cooldown_sec > 0.0:
+                                self._sleep(
+                                    max(0.25, self._settle_sec, cooldown_sec + 0.05)
+                                )
+                                clicked = bool(
+                                    self.input_ctrl.click_button(
+                                        btn_path, fallback_xy, client_size, text=raw_text
+                                    )
+                                )
+                    except Exception:
+                        clicked = False
+                    if clicked:
+                        if self._settle_sec > 0.0:
+                            self._sleep(self._settle_sec)
+                        return (self._capture(capture_fn), target_norm)
+                    break
+
         labels: list[tuple[int, str, np.ndarray]] = []
         for idx, (sx, sy) in enumerate(TUNEUP_SUBTAB_PTS):
             box = Box(
@@ -1248,9 +1325,17 @@ class TuneUpSpender:
                 break
 
             card = _match_card_rule(cards, rule.item)
+            if (
+                card is None
+                and canonical_tab == "Daily"
+                and _normalize_subtab(rule.sub_tab or "") in ("disk", "unit")
+                and len(cards) == 1
+            ):
+                card = cards[0]
             if card is None:
                 self.logger.debug(
-                    f"[Tune-up] Card {rule.item!r} not visible on tab '{canonical_tab}'"
+                    f"[Tune-up] Card {rule.item!r} not visible on tab '{canonical_tab}' "
+                    f"(visible={[c.title for c in cards]})"
                 )
                 break
 

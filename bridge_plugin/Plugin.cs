@@ -293,6 +293,24 @@ public class Plugin : BasePlugin
         {
             LogSource?.LogWarning("Failed to Harmony patch MazeTuneUpStoreController.Clear: " + ex.Message);
         }
+
+        try
+        {
+            var leave = tuType.GetMethod("Leave", flags);
+            if (leave != null)
+            {
+                harmony.Patch(leave, postfix: new HarmonyMethod(typeof(TuneUpStorePatches), nameof(TuneUpStorePatches.ClearPostfix)));
+                LogSource?.LogInfo("Harmony patched MazeTuneUpStoreController.Leave");
+            }
+            else
+            {
+                LogSource?.LogWarning("MazeTuneUpStoreController.Leave not found for Harmony patch");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSource?.LogWarning("Failed to Harmony patch MazeTuneUpStoreController.Leave: " + ex.Message);
+        }
     }
 
     internal static bool IsInBattle()
@@ -1573,7 +1591,7 @@ public class BridgeBehaviour : MonoBehaviour
         try
         {
             var tuCtrl = Plugin.LiveTuneUpController;
-            if (tuCtrl != null)
+            if (tuCtrl != null && string.Equals(mazePhase, "TuneUp", StringComparison.OrdinalIgnoreCase))
             {
                 int? tuOre = null;
                 var oreRx = Plugin.TuneUpOreProp?.GetValue(tuCtrl);

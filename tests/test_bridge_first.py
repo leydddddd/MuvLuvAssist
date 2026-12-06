@@ -1460,3 +1460,201 @@ def test_maze_runner_event_escape_synonyms_on_low_hp(tmp_path: Path):
         assert inp.button_click_texts == ["Run away"]
     finally:
         logger.close()
+
+
+def test_ui_graph_maps_quest_top_simulate_empty_text():
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "buttons": [
+            {
+                "name": "Simulate",
+                "path": "GameUi/QuestTop/Container/Simulate/Simulate",
+                "text": "",
+                "x": 1245,
+                "y": 590,
+                "interactable": True,
+            }
+        ],
+    }
+    match = resolve_ui_graph(quest_ui)
+    assert match.state == ScreenState.OUTSIDE_MAZE
+    assert match.buttons["simulate_battle"] == (1245, 590)
+    assert match.button_paths["simulate_battle"] == "GameUi/QuestTop/Container/Simulate/Simulate"
+
+
+def test_maze_runner_shop_zero_ocr_leave_and_ocr_fallback_click_button(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from muvluv_assist.config import ShopConfig
+
+    shop_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "buttons": [
+            {
+                "name": "LeaveButton",
+                "path": "SafeArea/MazeShop/Footer/LeaveButton",
+                "text": "Leave",
+                "x": 1760,
+                "y": 990,
+                "interactable": True,
+            }
+        ],
+    }
+    unaffordable_shop_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "Shop",
+            "area": 25,
+            "ore": 120,
+            "shop_options": [
+                {
+                    "option_id": 1,
+                    "name": "Vital Core",
+                    "description": "Max HP +10%",
+                    "price": 80,
+                    "price_discounted": None,
+                    "is_purchased": False,
+                },
+                {
+                    "option_id": 2,
+                    "name": "Random Relic",
+                    "description": "ATK +5%",
+                    "price": 100,
+                    "price_discounted": 50,
+                    "is_purchased": False,
+                },
+            ],
+        },
+    }
+
+    # 1) Zero-OCR Leave when all options are unaffordable while keeping min_ore_keep=100
+    win_zero = SpyWindowController(client_size=(1920, 1080))
+    ocr_zero = SpyOcrEngine()
+    inp_zero = BridgeSpyInput(ui_sequence=[shop_ui], state_sequence=[unaffordable_shop_state])
+    logger1 = AssistLogger(tmp_path / "shop_zero_ocr_leave")
+    try:
+        runner1 = MazeRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                shop=ShopConfig(enabled=True, min_ore_keep=100, priority_relics=["Vital Core"], buy_discounted=True),
+            ),
+            win_zero,  # type: ignore[arg-type]
+            inp_zero,  # type: ignore[arg-type]
+            ocr_zero,  # type: ignore[arg-type]
+            logger1,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner1.step_once()
+        assert "Leave" in res1
+        assert win_zero.capture_calls == 0
+        assert ocr_zero.read_text_calls == 0
+        assert ocr_zero.read_int_calls == 0
+        assert [p for p, _, _ in inp_zero.button_clicks] == ["SafeArea/MazeShop/Footer/LeaveButton"]
+        assert inp_zero.client_clicks == []
+    finally:
+        logger1.close()
+
+    # 2) OCR-fallback Leave (e.g. affordable candidate in MemoryDB, but OCR frame shows nothing pink) uses click_button("leave")
+    affordable_shop_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "Shop",
+            "area": 25,
+            "ore": 250,
+            "shop_options": [
+                {
+                    "option_id": 1,
+                    "name": "Vital Core",
+                    "description": "Max HP +10%",
+                    "price": 80,
+                    "price_discounted": None,
+                    "is_purchased": False,
+                }
+            ],
+        },
+    }
+    blank_shop = Image.new("RGB", (1920, 1080), (30, 40, 60))
+    win_fb = SpyWindowController([blank_shop], client_size=(1920, 1080))
+    ocr_fb = SpyOcrEngine(ocr_engine)
+    inp_fb = BridgeSpyInput(ui_sequence=[shop_ui], state_sequence=[affordable_shop_state])
+    logger2 = AssistLogger(tmp_path / "shop_ocr_leave_click_btn")
+    try:
+        runner2 = MazeRunner(
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                shop=ShopConfig(enabled=True, min_ore_keep=100, priority_relics=["Vital Core"]),
+            ),
+            win_fb,  # type: ignore[arg-type]
+            inp_fb,  # type: ignore[arg-type]
+            ocr_fb,  # type: ignore[arg-type]
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res2 = runner2.step_once()
+        assert "Leave" in res2
+        assert [p for p, _, _ in inp_fb.button_clicks] == ["SafeArea/MazeShop/Footer/LeaveButton"]
+        assert inp_fb.client_clicks == []
+    finally:
+        logger2.close()
+
+
+def test_maze_runner_single_route_option_zero_ocr_fast_path(tmp_path: Path):
+    route_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "buttons": [
+            {
+                "name": "SelectRouteButton",
+                "path": "SafeArea/RouteSelection/Footer/SelectRouteButton",
+                "text": "Select Route",
+                "x": 1697,
+                "y": 924,
+                "interactable": True,
+            }
+        ],
+    }
+    single_route_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "RouteSelection",
+            "area": 25,
+            "ore": 80,
+            "min_hp_pct": 95,
+            "route_options": [
+                {"option_id": 1, "type": "BossBattle", "description": "Area Boss", "ore_amount": None}
+            ],
+        },
+    }
+    win_ctrl = SpyWindowController()
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(ui_sequence=[route_ui], state_sequence=[single_route_state])
+    logger = AssistLogger(tmp_path / "single_route_zero_ocr")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=0.0)),
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Route confirm BossBattle"
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert ocr_spy.read_int_calls == 0
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "SafeArea/RouteSelection/Footer/SelectRouteButton"
+        ]
+    finally:
+        logger.close()

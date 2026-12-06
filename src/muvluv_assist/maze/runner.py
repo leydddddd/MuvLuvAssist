@@ -50,6 +50,7 @@ from muvluv_assist.vision.roi import (
     QUEST_MAZE_DIVE_PT,
     ROUTE_SELECT_BTN_PT,
     SIM_BACK_PT,
+    SUPPORT_LEAVE_PT,
     TUNEUP_DONE_PT,
     TUNEUP_EXIT_CONFIRM_BODY_BOX,
     TUNEUP_EXIT_CONFIRM_OK_PT,
@@ -785,11 +786,40 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        live_maze = (self._tick_live_state or {}).get("maze") or {}
+        route_opts = live_maze.get("route_options")
+        if (
+            isinstance(route_opts, list)
+            and len(route_opts) == 1
+            and self._tick_ui_match is not None
+            and "select_route" in self._tick_ui_match.buttons
+        ):
+            opt0 = route_opts[0] if isinstance(route_opts[0], dict) else {}
+            rtype = str(opt0.get("type") or "")
+            is_battle = rtype in ("Battle", "EliteBattle", "BossBattle", "DisasterBattle")
+            if is_battle:
+                self._enforce_battle_pacing()
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
+            )
+            if not clicked:
+                return "WAIT"
+            self._empty_route_polls = 0
+            if is_battle:
+                self._last_battle_at = self._monotonic()
+            live_min_hp = live_maze.get("min_hp_pct")
+            if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
+                self._last_min_hp_pct = max(0, min(100, live_min_hp))
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                f"[MemoryDB/{btn_src}] Single route ({rtype or 'Unknown'}) -> Select Route"
+            )
+            return f"Route confirm {rtype or 'Single'}"
+
         frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
         if frame_bgr is None:
             return "WAIT"
         nodes = detect_route_nodes(frame_bgr, self.ocr)
-        live_maze = (self._tick_live_state or {}).get("maze") or {}
         live_min_hp = live_maze.get("min_hp_pct")
         if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
             min_hp = max(0, min(100, live_min_hp))
@@ -812,7 +842,15 @@ class MazeRunner:
         )
         if chosen is None:
             self._empty_route_polls += 1
-            if self._empty_route_polls < 3:
+            required_polls = (
+                1
+                if (
+                    self._tick_ui_match is not None
+                    and "select_route" in self._tick_ui_match.buttons
+                )
+                else 3
+            )
+            if self._empty_route_polls < required_polls:
                 return "WAIT"
             clicked, btn_src = self._click_ui_key(
                 hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
@@ -1008,10 +1046,82 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        live_maze = (self._tick_live_state or {}).get("maze") or {}
+        shop_opts = live_maze.get("shop_options")
+
+        if not self.cfg.shop.enabled:
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "leave", SUPPORT_LEAVE_PT, client_size
+            )
+            if not clicked:
+                return "WAIT"
+            desc = "Shop disabled -> Leave"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] {desc}"
+            )
+            return desc
+
+        if isinstance(shop_opts, list) and shop_opts:
+            available_ore = obs.ore if obs.ore is not None else live_maze.get("ore")
+            if isinstance(available_ore, int) and not isinstance(available_ore, bool):
+                has_buyable = False
+                for opt in shop_opts:
+                    if not isinstance(opt, dict) or opt.get("is_purchased"):
+                        continue
+                    raw_price = opt.get("price")
+                    raw_disc = opt.get("price_discounted")
+                    eff_price = (
+                        raw_disc
+                        if isinstance(raw_disc, int) and not isinstance(raw_disc, bool)
+                        else raw_price
+                    )
+                    if not isinstance(eff_price, int) or isinstance(eff_price, bool):
+                        continue
+                    if eff_price > available_ore - self.cfg.shop.min_ore_keep:
+                        continue
+                    opt_name = str(opt.get("name") or "").lower()
+                    opt_desc = str(opt.get("description") or "").lower()
+                    matches_prio = any(
+                        p.strip().lower() in opt_name or p.strip().lower() in opt_desc
+                        for p in self.cfg.shop.priority_relics
+                        if p.strip()
+                    )
+                    is_discounted = (
+                        isinstance(raw_disc, int)
+                        and not isinstance(raw_disc, bool)
+                        and isinstance(raw_price, int)
+                        and not isinstance(raw_price, bool)
+                        and raw_disc < raw_price
+                    )
+                    if matches_prio or (self.cfg.shop.buy_discounted and is_discounted):
+                        has_buyable = True
+                        break
+                if not has_buyable:
+                    clicked, btn_src = self._click_ui_key(
+                        hwnd, "leave", SUPPORT_LEAVE_PT, client_size
+                    )
+                    if not clicked:
+                        return "WAIT"
+                    desc = f"Shop no matching target (ore={available_ore}) -> Leave"
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] {desc}"
+                    )
+                    return desc
+
         frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
         if frame_bgr is None:
             return "WAIT"
         xy, desc = choose_shop_action(frame_bgr, self.ocr, obs.ore, self.cfg.shop)
+        if "leave" in desc.lower():
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "leave", xy or SUPPORT_LEAVE_PT, client_size
+            )
+            if not clicked:
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Shop -> {desc}"
+            )
+            return desc
         if xy is not None and not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
