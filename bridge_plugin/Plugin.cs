@@ -47,6 +47,8 @@ public class Plugin : BasePlugin
     internal static volatile string LastBattleOutcome = null;
     internal static volatile object LiveBattleController = null;
     internal static volatile object LiveHudOverseer = null;
+    internal static volatile bool BattleSkipArmed = false;
+    internal static volatile bool BattleSkipFired = false;
     internal static MethodInfo HandleSkipMethod = null;
     internal static MethodInfo SetSkipAvailMethod = null;
     internal static MethodInfo ProcessSkipClickMethod = null;
@@ -2182,25 +2184,72 @@ public class BridgeBehaviour : MonoBehaviour
         return string.Join("/", parts);
     }
 
+    private static bool HasActiveSkipButton()
+    {
+        try
+        {
+            var btns = UnityEngine.Object.FindObjectsOfType<Button>(false);
+            if (btns == null)
+                return false;
+
+            for (int i = 0; i < btns.Length; i++)
+            {
+                try
+                {
+                    var btn = btns[i];
+                    if (btn == null || !btn.gameObject.activeInHierarchy || !btn.isActiveAndEnabled)
+                        continue;
+
+                    string goName = btn.gameObject.name ?? "";
+                    if (string.Equals(goName, "Skip Button", StringComparison.OrdinalIgnoreCase))
+                        return true;
+
+                    string hPath = BuildHierarchyPath(btn.transform, 4);
+                    if (hPath.EndsWith("Navigation HUD/Skip Button", StringComparison.OrdinalIgnoreCase))
+                        return true;
+
+                    string txt = ExtractButtonText(btn.gameObject);
+                    if (string.Equals(txt, "SKIP", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
     private static string InvokeBattleSkipJson()
     {
         try
         {
+            if (Plugin.LastBattleOutcome != null)
+                return JsonSerializer.Serialize(new { ok = true, skipped = false, reason = "Battle already finished" });
+
+            if (Plugin.BattleSkipFired)
+                return JsonSerializer.Serialize(new { ok = true, skipped = false, reason = "Skip already triggered for current battle" });
+
+            if (!Plugin.BattleSkipArmed || !HasActiveSkipButton())
+                return JsonSerializer.Serialize(new { ok = true, skipped = false, reason = "Battle HUD skip button not ready yet" });
+
             if (Plugin.BypassSkipLock && Plugin.LiveHudOverseer != null && Plugin.SetSkipAvailMethod != null)
             {
                 Plugin.SetSkipAvailMethod.Invoke(Plugin.LiveHudOverseer, new object[] { true });
             }
 
-            if (Plugin.LiveBattleController != null && Plugin.HandleSkipMethod != null)
-            {
-                Plugin.HandleSkipMethod.Invoke(Plugin.LiveBattleController, null);
-                return JsonSerializer.Serialize(new { ok = true, skipped = true, reason = "BattleController.HandleSkipAction invoked" });
-            }
-
             if (Plugin.LiveHudOverseer != null && Plugin.ProcessSkipClickMethod != null)
             {
                 Plugin.ProcessSkipClickMethod.Invoke(Plugin.LiveHudOverseer, null);
+                Plugin.BattleSkipFired = true;
                 return JsonSerializer.Serialize(new { ok = true, skipped = true, reason = "HudOverseer.ProcessSkipButtonClick invoked" });
+            }
+
+            if (Plugin.LiveBattleController != null && Plugin.HandleSkipMethod != null)
+            {
+                Plugin.HandleSkipMethod.Invoke(Plugin.LiveBattleController, null);
+                Plugin.BattleSkipFired = true;
+                return JsonSerializer.Serialize(new { ok = true, skipped = true, reason = "BattleController.HandleSkipAction invoked" });
             }
 
             return JsonSerializer.Serialize(new { ok = true, skipped = false, reason = "Not in active battle" });
@@ -2222,6 +2271,7 @@ internal static class BattlePatches
         {
             Plugin.LiveBattleController = __instance;
             Plugin.LastBattleOutcome = null;
+            Plugin.BattleSkipFired = false;
         }
     }
 
@@ -2232,6 +2282,8 @@ internal static class BattlePatches
         {
             Plugin.LiveHudOverseer = __instance;
             Plugin.LastBattleOutcome = null;
+            Plugin.BattleSkipArmed = false;
+            Plugin.BattleSkipFired = false;
         }
     }
 
@@ -2240,6 +2292,8 @@ internal static class BattlePatches
     {
         Plugin.LiveHudOverseer = null;
         Plugin.LiveBattleController = null;
+        Plugin.BattleSkipArmed = false;
+        Plugin.BattleSkipFired = false;
     }
 
     [HarmonyPostfix]
@@ -2248,6 +2302,10 @@ internal static class BattlePatches
         try
         {
             Plugin.LastBattleOutcome = __0.ToString();
+            Plugin.LiveBattleController = null;
+            Plugin.LiveHudOverseer = null;
+            Plugin.BattleSkipArmed = false;
+            Plugin.BattleSkipFired = false;
         }
         catch { }
     }
@@ -2255,6 +2313,7 @@ internal static class BattlePatches
     [HarmonyPrefix]
     public static void SetSkipAvaiabilityPrefix(ref bool __0)
     {
+        Plugin.BattleSkipArmed = true;
         if (Plugin.BypassSkipLock)
             __0 = true;
     }

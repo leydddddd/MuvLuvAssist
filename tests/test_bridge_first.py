@@ -884,6 +884,63 @@ def test_ui_graph_resolves_victory_and_defeat_from_last_battle_outcome():
     assert m_absent.state is None
 
 
+def test_ui_graph_prioritizes_maze_phase_and_guards_stale_battle_screen():
+    # 1. Stale active_screen == "Battle" and in_battle == True with RelicSelection & no Result Navigation
+    stale_battle_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [],
+    }
+    m_relic = resolve_ui_graph(
+        stale_battle_ui,
+        {
+            "ok": True,
+            "in_battle": True,
+            "last_battle_outcome": "Victory",
+            "maze": {"phase": "RelicSelection", "area": 25},
+        },
+    )
+    assert m_relic.state == ScreenState.SELECT_RELIC
+
+    # 2. Result Navigation + Next takes priority over RelicSelection
+    result_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1682,
+                "y": 943,
+                "interactable": True,
+            },
+        ],
+    }
+    m_victory = resolve_ui_graph(
+        result_ui,
+        {
+            "ok": True,
+            "in_battle": False,
+            "last_battle_outcome": "Victory",
+            "maze": {"phase": "RelicSelection", "area": 25},
+        },
+    )
+    assert m_victory.state == ScreenState.VICTORY
+
+    # 3. Stale active_screen == "Battle" with in_battle == False, Victory outcome, no skip, NoActiveMaze -> None
+    m_none = resolve_ui_graph(
+        stale_battle_ui,
+        {
+            "ok": True,
+            "in_battle": False,
+            "last_battle_outcome": "Victory",
+            "maze": {"phase": "NoActiveMaze"},
+        },
+    )
+    assert m_none.state is None
+
+
 def test_sim_exercises_and_maze_handle_victory_defeat_zero_ocr(tmp_path: Path):
     result_ui = {
         "ok": True,

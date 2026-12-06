@@ -397,7 +397,29 @@ def resolve_ui_graph(
             inferred_state = ScreenState.DEFEAT
         else:
             inferred_state = None
-    elif in_battle or "skip" in mapped or active_screen == "battle":
+    elif (maze_phase := str(((state_payload or {}).get("maze") or {}).get("phase") or "")) in (
+        "RelicSelection",
+        "RouteSelection",
+        "SearchResults",
+        "TuneUp",
+        "EncounterDecision",
+        "EncounterOutcome",
+        "Shop",
+    ):
+        _maze_phase_states = {
+            "RelicSelection": ScreenState.SELECT_RELIC,
+            "RouteSelection": ScreenState.SELECT_ROUTE,
+            "SearchResults": ScreenState.SEARCH_RESULTS,
+            "TuneUp": ScreenState.TUNE_UP,
+            "EncounterDecision": ScreenState.EVENT,
+            "EncounterOutcome": ScreenState.EVENT,
+            "Shop": ScreenState.SHOP,
+        }
+        inferred_state = _maze_phase_states[maze_phase]
+    elif "skip" in mapped or (
+        (in_battle or active_screen == "battle")
+        and not (state_payload or {}).get("last_battle_outcome")
+    ):
         inferred_state = ScreenState.COMBAT
     elif (
         "quest_extracurricular" in mapped
