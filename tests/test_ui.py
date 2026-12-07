@@ -882,3 +882,99 @@ def test_theme_qss_and_helpers_match_crisp_tactical_glass_spec(tmp_path: Path):
     corrupt_path.write_bytes(b"not-a-png")
     assert theme.make_mascot_pixmap(corrupt_path) is None
 
+
+def test_shell_geometry_header_focus_mascot_and_priority_editor_polish(tmp_path: Path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+    from muvluv_assist.ui.app import MainWindow, PriorityListEditor
+
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        assert (win.width(), win.height()) == (960, 600)
+        assert (win.minimumWidth(), win.minimumHeight()) == (840, 500)
+
+        header_bar = win.findChild(QFrame, "HeaderBar")
+        assert header_bar is not None and header_bar.height() == 30
+        header_title = win.findChild(QLabel, "HeaderTitle")
+        assert header_title is not None
+        assert header_title.text().startswith("Muv-LuvAssist")
+        assert "▼" not in header_title.text()
+
+        nav_panel = win.findChild(QFrame, "NavPanel")
+        assert nav_panel is not None and nav_panel.width() == 128
+
+        assert win.log_panel.width() == 244
+        assert (win.size_grip.width(), win.size_grip.height()) == (14, 14)
+
+        # Long telemetry & error lines wrap cleanly without widening LogPanel beyond 244px
+        win._on_panel_updated("Run #3 | Area 050 | Node 9/15 | Ore: 100 | State: LOBBY | Mode: RUNNING")
+        app.processEvents()
+        assert win.log_panel.width() == 244
+        assert win.status_label.wordWrap() is True
+
+        win._on_worker_failed("Very long connection failure message from Direct Bridge at http://127.0.0.1:9999/state")
+        app.processEvents()
+        assert win.log_panel.width() == 244
+        assert win.status_label.text().startswith("ERROR | ")
+
+        # Translucent log viewport and mascot sizing/alpha
+        assert win.log_output.viewport().autoFillBackground() is False
+        if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
+            assert win.mascot_label is not None
+            pix = win.mascot_label.pixmap()
+            assert not pix.isNull()
+            assert pix.height() == 225
+            assert pix.hasAlphaChannel()
+
+        # Clickable shell & editor controls use NoFocus (no dotted focus rectangle)
+        for ctrl in (
+            win.nav_buttons["Maze Dive"],
+            win.nav_buttons["Setting"],
+            win.start_btn,
+            win.pause_btn,
+            win.stop_btn,
+            win.dry_run_check,
+            win.relic_editor.up_btn,
+            win.relic_editor.down_btn,
+            win.relic_editor.remove_btn,
+            *win.findChildren(QPushButton, "WindowCtrlBtn"),
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+        # PriorityListEditor styling, height policy, default row-0 highlight & boundary safety
+        assert win.relic_editor.up_btn.objectName() == "CompactToolBtn"
+        assert (win.relic_editor.up_btn.width(), win.relic_editor.up_btn.height()) == (24, 24)
+        assert win.relic_editor.list_widget.minimumHeight() == 96
+        assert win.relic_editor.list_widget.maximumHeight() > 1000
+        assert win.relic_editor.list_widget.currentRow() == 0
+        assert win.route_editor.list_widget.currentRow() == 0
+
+        ed = PriorityListEditor([], removable=True)
+        assert ed.list_widget.currentRow() == -1
+        ed.set_items([("Solo", True), ("Second", False)])
+        assert ed.list_widget.currentRow() == 0
+        ed._remove_selected()
+        assert ed.list_widget.count() == 1
+        assert ed.list_widget.currentRow() == 0
+        ed._remove_selected()
+        assert ed.list_widget.count() == 0
+        assert ed.list_widget.currentRow() == -1
+
+        ed.set_items([("A", True), ("B", False), ("C", True)])
+        ed.list_widget.setCurrentRow(1)
+        ed._remove_selected()
+        assert ed.list_widget.count() == 2
+        assert ed.list_widget.currentRow() == 1
+        ed._remove_selected()
+        assert ed.list_widget.count() == 1
+        assert ed.list_widget.currentRow() == 0
+    finally:
+        win.close()
+

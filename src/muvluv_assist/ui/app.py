@@ -14,7 +14,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QPoint, Qt, QThread, Signal
-from PySide6.QtGui import QIntValidator, QPixmap
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -67,6 +67,21 @@ from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, res
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
 from muvluv_assist.simulation.runner import SimulationRunner
+from muvluv_assist.ui.theme import (
+    DEFAULT_WINDOW_SIZE,
+    GLASS_ALPHA,
+    HEADER_HEIGHT,
+    LOG_WIDTH,
+    MASCOT_HEIGHT,
+    MASCOT_OPACITY,
+    MIN_WINDOW_SIZE,
+    NAV_WIDTH,
+    apply_app_font,
+    apply_no_focus,
+    build_app_qss,
+    make_hairline,
+    make_mascot_pixmap,
+)
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import (
     MAX_TIME_SCALE,
@@ -247,311 +262,6 @@ _CHEVRON_SVG = (_UI_DIR / "chevron_down.svg").as_posix()
 _CHEVRON_UP_SVG = (_UI_DIR / "chevron_up.svg").as_posix()
 _CHECK_SVG = (_UI_DIR / "check.svg").as_posix()
 
-_APP_QSS = f"""
-QWidget#RootWidget {{
-    background: transparent;
-    color: #162433;
-    font-family: "Bahnschrift", "Segoe UI", sans-serif;
-    font-size: 12px;
-}}
-QFrame#GlassContainer {{
-    background-color: rgba(216, 236, 252, 242);
-    border: 1px solid rgba(110, 172, 224, 210);
-    border-radius: 14px;
-}}
-QFrame#HeaderBar {{
-    background-color: rgba(232, 245, 255, 230);
-    border: 1px solid rgba(140, 194, 235, 165);
-    border-radius: 10px;
-}}
-QFrame#NavPanel, QFrame#CenterPanel, QFrame#LogPanel {{
-    background-color: rgba(228, 243, 254, 222);
-    border: 1px solid rgba(136, 190, 232, 165);
-    border-radius: 10px;
-}}
-QPushButton#NavButton {{
-    background-color: rgba(208, 227, 244, 180);
-    border: 1px solid rgba(145, 192, 228, 150);
-    border-radius: 8px;
-    padding: 8px 12px;
-    text-align: left;
-    color: #3b5066;
-    font-size: 12.5px;
-    font-weight: 500;
-}}
-QPushButton#NavButton:hover {{
-    background-color: rgba(192, 221, 244, 210);
-    color: #132538;
-}}
-QPushButton#NavButton:checked {{
-    background-color: rgba(196, 233, 248, 235);
-    border: 1px solid rgba(6, 182, 212, 175);
-    border-left: 5px solid #06b6d4;
-    color: #0e2438;
-    font-weight: 600;
-}}
-QGroupBox {{
-    background-color: rgba(238, 248, 255, 215);
-    border: 1px solid rgba(132, 188, 232, 160);
-    border-radius: 10px;
-    margin-top: 12px;
-    padding: 12px 12px 10px 12px;
-    font-weight: 600;
-    color: #152b40;
-}}
-QGroupBox::title {{
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 12px;
-    padding: 0 6px;
-    color: #0e7490;
-}}
-QCheckBox, QRadioButton {{
-    spacing: 8px;
-    color: #182b3d;
-}}
-QCheckBox::indicator, QRadioButton::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #67b6d6;
-    background-color: #eef9fc;
-}}
-QCheckBox::indicator {{
-    border-radius: 4px;
-}}
-QRadioButton::indicator {{
-    border-radius: 8px;
-}}
-QCheckBox::indicator:checked {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    image: url("{_CHECK_SVG}");
-}}
-QRadioButton::indicator:checked {{
-    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #06b6d4, stop:0.52 #06b6d4, stop:0.58 #eef9fc, stop:1 #eef9fc);
-    border: 1px solid #06b6d4;
-    border-radius: 8px;
-}}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-    background: transparent;
-}}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    background-color: #eaf7fb;
-    border: 1px solid #9fd0e6;
-    border-radius: 7px;
-    padding: 5px 10px;
-    color: #15283a;
-}}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 1px solid #06b6d4;
-}}
-QSpinBox, QDoubleSpinBox {{
-    padding: 5px 24px 5px 10px;
-}}
-QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
-    border: none;
-    background: transparent;
-    padding: 0 0 0 6px;
-}}
-QSpinBox::up-button, QDoubleSpinBox::up-button,
-QSpinBox::down-button, QDoubleSpinBox::down-button {{
-    width: 18px;
-    border-left: 1px solid rgba(120, 184, 224, 130);
-    background-color: rgba(6, 182, 212, 22);
-}}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-    image: url("{_CHEVRON_UP_SVG}");
-    width: 8px;
-    height: 8px;
-}}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-    image: url("{_CHEVRON_SVG}");
-    width: 8px;
-    height: 8px;
-}}
-QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
-QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
-    background-color: rgba(6, 182, 212, 55);
-}}
-QScrollArea, QWidget#ScrollContent {{
-    background: transparent;
-    border: none;
-}}
-QPushButton#TuneUpTabBtn {{
-    text-align: center;
-    padding: 6px 14px;
-    border-radius: 8px;
-    background-color: rgba(255, 255, 255, 165);
-    border: 1px solid rgba(135, 195, 226, 150);
-    color: #24394c;
-    font-weight: 500;
-}}
-QPushButton#TuneUpTabBtn:hover {{
-    background-color: rgba(235, 250, 255, 220);
-}}
-QPushButton#TuneUpTabBtn:checked {{
-    background-color: rgba(6, 182, 212, 34);
-    border: 1px solid #06b6d4;
-    border-bottom: 3px solid #06b6d4;
-    color: #0b2236;
-    font-weight: 700;
-}}
-QPushButton#NavPlaceholderBtn {{
-    text-align: left;
-    padding: 9px 14px;
-    border-radius: 9px;
-    background-color: rgba(255, 255, 255, 110);
-    border: 1px solid rgba(135, 195, 226, 95);
-    color: #5b7285;
-    font-weight: 500;
-}}
-QPushButton#NavPlaceholderBtn:hover {{
-    background-color: rgba(235, 250, 255, 160);
-}}
-QPushButton#NavPlaceholderBtn:checked {{
-    background-color: rgba(210, 242, 252, 210);
-    border-left: 4px solid #67c5dc;
-    color: #2c4356;
-}}
-QComboBox {{
-    padding-right: 28px;
-}}
-QComboBox::drop-down {{
-    subcontrol-origin: padding;
-    subcontrol-position: top right;
-    width: 24px;
-    border-left: 1px solid rgba(120, 184, 224, 130);
-    border-top-right-radius: 7px;
-    border-bottom-right-radius: 7px;
-    background-color: rgba(6, 182, 212, 22);
-}}
-QComboBox::down-arrow {{
-    image: url("{_CHEVRON_SVG}");
-    width: 12px;
-    height: 12px;
-}}
-QComboBox QAbstractItemView {{
-    background-color: #eef8fd;
-    border: 1px solid #7fc3e2;
-    border-radius: 6px;
-    selection-background-color: #bce8f7;
-    selection-color: #0e2438;
-}}
-QListWidget {{
-    background-color: #eaf7fb;
-    border: 1px solid #9fd0e6;
-    border-radius: 8px;
-    padding: 4px;
-}}
-QListWidget::item {{
-    padding: 3px 4px;
-    border-radius: 4px;
-}}
-QListWidget::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #67b6d6;
-    border-radius: 4px;
-    background-color: #eef9fc;
-}}
-QListWidget::indicator:checked {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    image: url("{_CHECK_SVG}");
-}}
-QScrollBar:vertical {{
-    background: transparent;
-    width: 8px;
-    margin: 4px 0 4px 0;
-}}
-QScrollBar::handle:vertical {{
-    background: rgba(6, 182, 212, 110);
-    border-radius: 4px;
-    min-height: 24px;
-}}
-QScrollBar::handle:vertical:hover {{
-    background: rgba(6, 182, 212, 180);
-}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0px;
-}}
-QPlainTextEdit#LogText {{
-    background-color: rgba(237, 248, 255, 185);
-    border: 1px solid rgba(136, 190, 232, 175);
-    border-radius: 8px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    font-size: 10.5px;
-    color: #142738;
-}}
-QLabel#LogHeader {{
-    background-color: rgba(196, 228, 248, 220);
-    border: 1px solid rgba(110, 178, 224, 170);
-    border-radius: 7px;
-    padding: 5px;
-    font-weight: 600;
-    color: #0e4a66;
-}}
-QLabel#PanelStatus {{
-    background-color: rgba(235, 249, 255, 215);
-    border: 1px solid rgba(120, 188, 228, 170);
-    border-radius: 7px;
-    padding: 6px 8px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    font-size: 11px;
-    color: #0e4a66;
-}}
-QPushButton#ActionPrimary {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    border-radius: 7px;
-    padding: 7px 12px;
-    font-weight: 600;
-    color: #ffffff;
-}}
-QPushButton#ActionPrimary:hover {{
-    background-color: #0891b2;
-}}
-QPushButton#ActionPrimary:disabled {{
-    background-color: #9ed8e6;
-    border-color: #8cc4d2;
-}}
-QPushButton#ActionSecondary {{
-    background-color: rgba(230, 245, 250, 230);
-    border: 1px solid #96cbe0;
-    border-radius: 7px;
-    padding: 6px 10px;
-    color: #163246;
-}}
-QPushButton#ActionSecondary:hover {{
-    background-color: #d5eef7;
-}}
-QPushButton#ActionDanger {{
-    background-color: rgba(254, 226, 226, 235);
-    border: 1px solid #fca5a5;
-    border-radius: 7px;
-    padding: 7px 12px;
-    font-weight: 600;
-    color: #881337;
-}}
-QPushButton#ActionDanger:hover {{
-    background-color: #fecaca;
-}}
-QPushButton#WindowCtrlBtn {{
-    background-color: rgba(255, 255, 255, 130);
-    border: 1px solid rgba(120, 184, 224, 150);
-    border-radius: 7px;
-    color: #1e3a52;
-    font-family: "Segoe UI", sans-serif;
-    font-weight: 600;
-    font-size: 14px;
-    padding-bottom: 2px;
-}}
-QPushButton#WindowCtrlBtn:hover {{
-    background-color: rgba(6, 182, 212, 55);
-    border-color: #06b6d4;
-}}
-"""
-
 
 def _find_mascot_path() -> Path | None:
     return find_resource("mascot.png", anchor_file=__file__)
@@ -608,28 +318,32 @@ class PriorityListEditor(QWidget):
         layout.setSpacing(6)
 
         self.list_widget = QListWidget(self)
-        self.list_widget.setMinimumHeight(110)
+        self.list_widget.setMinimumHeight(96)
         self.set_items(items)
         layout.addWidget(self.list_widget, 1)
 
         btn_col = QVBoxLayout()
+        btn_col.setContentsMargins(0, 0, 0, 0)
         btn_col.setSpacing(4)
         self.up_btn = QPushButton("▲", self)
-        self.up_btn.setObjectName("ActionSecondary")
-        self.up_btn.setFixedWidth(34)
+        self.up_btn.setObjectName("CompactToolBtn")
+        self.up_btn.setFixedSize(24, 24)
+        apply_no_focus(self.up_btn)
         self.up_btn.clicked.connect(lambda: self._move_selected(-1))
 
         self.down_btn = QPushButton("▼", self)
-        self.down_btn.setObjectName("ActionSecondary")
-        self.down_btn.setFixedWidth(34)
+        self.down_btn.setObjectName("CompactToolBtn")
+        self.down_btn.setFixedSize(24, 24)
+        apply_no_focus(self.down_btn)
         self.down_btn.clicked.connect(lambda: self._move_selected(1))
 
         btn_col.addWidget(self.up_btn)
         btn_col.addWidget(self.down_btn)
         if removable:
             self.remove_btn = QPushButton("×", self)
-            self.remove_btn.setObjectName("ActionSecondary")
-            self.remove_btn.setFixedWidth(34)
+            self.remove_btn.setObjectName("CompactToolBtn")
+            self.remove_btn.setFixedSize(24, 24)
+            apply_no_focus(self.remove_btn)
             self.remove_btn.clicked.connect(self._remove_selected)
             btn_col.addWidget(self.remove_btn)
         btn_col.addStretch(1)
@@ -648,6 +362,8 @@ class PriorityListEditor(QWidget):
             if tooltips and label in tooltips:
                 item.setToolTip(tooltips[label])
             self.list_widget.addItem(item)
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
 
     def checked_labels(self) -> list[str]:
         out: list[str] = []
@@ -670,8 +386,14 @@ class PriorityListEditor(QWidget):
 
     def _remove_selected(self) -> None:
         row = self.list_widget.currentRow()
-        if row >= 0:
-            self.list_widget.takeItem(row)
+        if row < 0:
+            return
+        self.list_widget.takeItem(row)
+        remaining = self.list_widget.count()
+        if remaining > 0:
+            self.list_widget.setCurrentRow(min(row, remaining - 1))
+        else:
+            self.list_widget.setCurrentRow(-1)
 
     def add_item(self, label: str, checked: bool = True, tooltip: str = "") -> bool:
         for idx in range(self.list_widget.count()):
@@ -955,9 +677,17 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Muv-LuvAssist v{__version__}")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(980, 560)
-        self.resize(1180, 680)
-        self.setStyleSheet(_APP_QSS)
+        self.setMinimumSize(*MIN_WINDOW_SIZE)
+        self.resize(*DEFAULT_WINDOW_SIZE)
+        apply_app_font(QApplication.instance())
+        self.setStyleSheet(
+            build_app_qss(
+                _CHECK_SVG,
+                _CHEVRON_SVG,
+                _CHEVRON_UP_SVG,
+                glass_alpha=GLASS_ALPHA,
+            )
+        )
 
         self._build_ui()
         self.rdp_log_signal.connect(self.append_log)
@@ -971,14 +701,15 @@ class MainWindow(QMainWindow):
 
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(6, 6, 6, 6)
+        root_layout.setSpacing(0)
 
         self.glass_container = QFrame(root)
         self.glass_container.setObjectName("GlassContainer")
         root_layout.addWidget(self.glass_container)
 
         outer = QVBoxLayout(self.glass_container)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         outer.addWidget(self._build_header_bar())
 
@@ -992,7 +723,8 @@ class MainWindow(QMainWindow):
             self._solver_db_error = str(exc)
 
         body = QHBoxLayout()
-        body.setSpacing(10)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         body.addWidget(self._build_nav_panel())
         self.center_panel = self._build_center_panel()
         body.addWidget(self.center_panel, 1)
@@ -1003,22 +735,24 @@ class MainWindow(QMainWindow):
         self.mascot_label: QLabel | None = None
         mascot_path = _find_mascot_path()
         if mascot_path is not None:
-            pix = QPixmap(str(mascot_path))
-            if not pix.isNull():
+            faded = make_mascot_pixmap(
+                mascot_path,
+                target_height=MASCOT_HEIGHT,
+                opacity=MASCOT_OPACITY,
+            )
+            if faded is not None:
                 lbl = QLabel(self.log_panel)
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                scaled = pix.scaledToHeight(
-                    305, Qt.TransformationMode.SmoothTransformation
-                )
-                lbl.setPixmap(scaled)
-                lbl.resize(scaled.size())
+                lbl.setStyleSheet("background: transparent;")
+                lbl.setPixmap(faded)
+                lbl.resize(faded.size())
                 lbl.lower()
                 lbl.show()
                 self.mascot_label = lbl
                 self._position_mascot()
 
         self.size_grip = QSizeGrip(self.glass_container)
-        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setFixedSize(14, 14)
         self.size_grip.setStyleSheet("background: transparent;")
         self._update_start_button_for_tab(self.stack.currentIndex())
 
@@ -1033,11 +767,11 @@ class MainWindow(QMainWindow):
             return
         box = self.log_output.geometry()
         if box.width() > 0 and box.height() > 0:
-            x = max(box.left() + 4, box.right() - self.mascot_label.width() - 6)
+            x = max(box.left() + 4, box.right() - self.mascot_label.width() - 4)
             y = max(box.top() + 4, box.bottom() - self.mascot_label.height() - 1)
         else:
-            x = max(8, self.log_panel.width() - self.mascot_label.width() - 14)
-            y = max(8, self.log_panel.height() - self.mascot_label.height() - 120)
+            x = max(8, self.log_panel.width() - self.mascot_label.width() - 12)
+            y = max(8, self.log_panel.height() - self.mascot_label.height() - 110)
         self.mascot_label.move(x, y)
         self.mascot_label.lower()
 
@@ -1052,23 +786,28 @@ class MainWindow(QMainWindow):
     def _build_header_bar(self) -> QFrame:
         bar = _DraggableHeaderBar(self)
         bar.setObjectName("HeaderBar")
+        bar.setFixedHeight(HEADER_HEIGHT)
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(14, 8, 10, 8)
+        layout.setContentsMargins(10, 0, 6, 0)
+        layout.setSpacing(6)
 
-        title = QLabel(f"▼   Muv-LuvAssist  |  v{__version__}", bar)
-        title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
+        title = QLabel(f"Muv-LuvAssist  |  v{__version__}", bar)
+        title.setObjectName("HeaderTitle")
         layout.addWidget(title)
         layout.addStretch(1)
 
         min_btn = QPushButton("–", bar)
         min_btn.setObjectName("WindowCtrlBtn")
-        min_btn.setFixedSize(28, 28)
+        min_btn.setFixedSize(24, 22)
+        apply_no_focus(min_btn)
         min_btn.clicked.connect(self.showMinimized)
         layout.addWidget(min_btn)
 
         close_btn = QPushButton("×", bar)
         close_btn.setObjectName("WindowCtrlBtn")
-        close_btn.setFixedSize(28, 28)
+        close_btn.setProperty("closeBtn", "true")
+        close_btn.setFixedSize(24, 22)
+        apply_no_focus(close_btn)
         close_btn.clicked.connect(self.close)
         layout.addWidget(close_btn)
         return bar
@@ -1076,10 +815,10 @@ class MainWindow(QMainWindow):
     def _build_nav_panel(self) -> QFrame:
         panel = QFrame(self)
         panel.setObjectName("NavPanel")
-        panel.setFixedWidth(185)
+        panel.setFixedWidth(NAV_WIDTH)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 12, 10, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(6, 8, 6, 8)
+        layout.setSpacing(3)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -1093,20 +832,22 @@ class MainWindow(QMainWindow):
             btn = QPushButton(name, panel)
             btn.setObjectName("NavButton")
             btn.setCheckable(True)
+            apply_no_focus(btn)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons[name] = btn
             layout.addWidget(btn)
 
-        divider = QFrame(panel)
-        divider.setFixedHeight(1)
-        divider.setStyleSheet("background-color: rgba(120, 184, 224, 120);")
+        divider = make_hairline(panel)
+        layout.addSpacing(3)
         layout.addWidget(divider)
+        layout.addSpacing(3)
 
         for name in placeholder_tabs:
             idx = _NAV_TABS.index(name)
             btn = QPushButton(name, panel)
             btn.setObjectName("NavPlaceholderBtn")
             btn.setCheckable(True)
+            apply_no_focus(btn)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons[name] = btn
             layout.addWidget(btn)
@@ -1117,6 +858,7 @@ class MainWindow(QMainWindow):
         setting_btn = QPushButton("Setting", panel)
         setting_btn.setObjectName("NavButton")
         setting_btn.setCheckable(True)
+        apply_no_focus(setting_btn)
         self.nav_group.addButton(setting_btn, setting_idx)
         self.nav_buttons["Setting"] = setting_btn
         layout.addWidget(setting_btn)
@@ -1128,7 +870,8 @@ class MainWindow(QMainWindow):
         panel = QFrame(self)
         panel.setObjectName("CenterPanel")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.stack = QStackedWidget(panel)
         self.stack.addWidget(self._build_main_page())
@@ -2212,49 +1955,60 @@ class MainWindow(QMainWindow):
     def _build_log_panel(self) -> QFrame:
         panel = QFrame(self)
         panel.setObjectName("LogPanel")
-        panel.setFixedWidth(310)
+        panel.setFixedWidth(LOG_WIDTH)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
-        hdr = QLabel("Log", panel)
+        hdr = QLabel("LOG", panel)
         hdr.setObjectName("LogHeader")
-        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.setFixedHeight(16)
         layout.addWidget(hdr)
 
         self.status_label = QLabel("IDLE | Ready", panel)
         self.status_label.setObjectName("PanelStatus")
         self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Minimum,
+        )
         layout.addWidget(self.status_label)
 
         self.log_output = QPlainTextEdit(panel)
         self.log_output.setObjectName("LogText")
         self.log_output.setReadOnly(True)
         self.log_output.setMaximumBlockCount(2000)
+        self.log_output.viewport().setAutoFillBackground(False)
+        self.log_output.viewport().setStyleSheet("background: transparent;")
         layout.addWidget(self.log_output, 1)
 
         self.dry_run_check = QCheckBox("Dry Run (no clicks)", panel)
+        apply_no_focus(self.dry_run_check)
         layout.addWidget(self.dry_run_check)
 
         self.start_btn = QPushButton("Start", panel)
         self.start_btn.setObjectName("ActionPrimary")
+        apply_no_focus(self.start_btn)
         self.start_btn.clicked.connect(self.start_runner)
         layout.addWidget(self.start_btn)
 
         btn_row1 = QHBoxLayout()
+        btn_row1.setContentsMargins(0, 0, 0, 0)
         btn_row1.setSpacing(6)
         self.pause_btn = QPushButton("Pause (F8)", panel)
         self.pause_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.pause_btn)
         self.pause_btn.setEnabled(False)
         self.pause_btn.clicked.connect(self.toggle_pause)
 
         self.stop_btn = QPushButton("Stop (F9)", panel)
         self.stop_btn.setObjectName("ActionDanger")
+        apply_no_focus(self.stop_btn)
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_runner)
 
-        btn_row1.addWidget(self.pause_btn)
-        btn_row1.addWidget(self.stop_btn)
+        btn_row1.addWidget(self.pause_btn, 1)
+        btn_row1.addWidget(self.stop_btn, 1)
         layout.addLayout(btn_row1)
 
         return panel
