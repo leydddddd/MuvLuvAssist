@@ -8,6 +8,7 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 
 from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
@@ -19,6 +20,14 @@ def _qt_app() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
+    if not QFontDatabase.families():
+        for font_path in (
+            Path(r"C:\Windows\Fonts\CascadiaMono.ttf"),
+            Path(r"C:\Windows\Fonts\consola.ttf"),
+        ):
+            if font_path.is_file():
+                QFontDatabase.addApplicationFont(str(font_path))
+                break
     return app
 
 
@@ -228,6 +237,7 @@ def test_main_tab_local_rdp_button_launches_elevated_script(tmp_path: Path, monk
     try:
         win.nav_buttons["Main"].click()
         app.processEvents()
+        assert win.rdp_launch_btn.text() == "Setup && Launch Local RDP"
         assert win.rdp_host_input.text() == "127.0.0.1"
         win.rdp_host_input.setText("192.168.50.10")
         win.rdp_launch_btn.click()
@@ -564,7 +574,7 @@ def test_start_runner_selects_expected_worker_mode(tmp_path: Path, monkeypatch):
 def test_maze_worker_mode_dispatch_and_version(tmp_path: Path, monkeypatch):
     from muvluv_assist import __version__
 
-    assert __version__ == "2.7.0"
+    assert __version__ == "2.17.0"
     dispatched: list[tuple[str, Any]] = []
 
     class DummyWindowCtrl:
@@ -791,3 +801,385 @@ def test_resolve_ui_dir_supports_pyinstaller_frozen_bundle(tmp_path: Path, monke
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert ui_app._resolve_ui_dir() == fake_ui
+
+
+def test_theme_qss_and_helpers_match_crisp_tactical_glass_spec(tmp_path: Path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QImage
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+    from muvluv_assist.ui import theme
+
+    app = _qt_app()
+
+    # Constants
+    assert theme.DEFAULT_WINDOW_SIZE == (960, 600)
+    assert theme.MIN_WINDOW_SIZE == (840, 500)
+    assert theme.NAV_WIDTH == 128
+    assert theme.LOG_WIDTH == 244
+    assert theme.HEADER_HEIGHT == 30
+    assert theme.GLASS_ALPHA == 199
+    assert theme.MASCOT_HEIGHT == 225
+    assert theme.MASCOT_OPACITY == 0.58
+    assert theme.FONT_MONO == '"Cascadia Mono", "Consolas", monospace'
+
+    # QSS structure & selectors
+    qss = theme.build_app_qss("a/check.svg", "a/down.svg", "a/up.svg")
+    assert "rgba(220, 238, 253, 199)" in qss
+    assert theme.FONT_MONO in qss
+    assert "outline: none;" in qss
+    assert "QListWidget::item:selected" in qss
+    assert "QListWidget::item:selected:!active" in qss
+    for selector in (
+        "#GlassContainer",
+        "#SectionCard",
+        "#SectionTitle",
+        "#TuneUpTabBtn",
+        "#TuneUpSubTabBtn",
+        "#CompactToolBtn",
+        "#PanelStatus",
+        "#LogText",
+        "#WindowCtrlBtn",
+    ):
+        assert selector in qss
+    assert 'QPushButton#WindowCtrlBtn[closeBtn="true"]:hover' in qss
+    assert "rgba(239, 68, 68, 46)" in qss
+    assert qss.index("QWidget, QLabel, QCheckBox") < qss.index("#GlassContainer")
+
+    # Font & focus helpers
+    theme.apply_app_font(None)
+    theme.apply_app_font(app)
+    assert "Cascadia Mono" in app.font().family() or app.font().styleHint() == QFont.StyleHint.Monospace
+
+    btn = QPushButton("Test")
+    theme.apply_no_focus(btn)
+    assert btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+    # Hairline & section card helpers
+    hline = theme.make_hairline()
+    assert isinstance(hline, QFrame)
+    assert hline.objectName() == "HairlineH"
+    assert hline.maximumHeight() == 1
+
+    vline = theme.make_hairline(orientation="vertical")
+    assert isinstance(vline, QFrame)
+    assert vline.objectName() == "HairlineV"
+    assert vline.maximumWidth() == 1
+
+    card, body = theme.make_section_card("Area")
+    assert card.objectName() == "SectionCard"
+    assert body.count() == 2
+    title_widget = body.itemAt(0).widget()
+    assert isinstance(title_widget, QLabel)
+    assert title_widget.objectName() == "SectionTitle"
+    assert title_widget.text() == "AREA"
+    divider_widget = body.itemAt(1).widget()
+    assert isinstance(divider_widget, QFrame)
+    assert divider_widget.maximumHeight() == 1
+
+    # Mascot ARGB scaling/opacity & error handling
+    img_path = tmp_path / "mascot.png"
+    img = QImage(20, 40, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.cyan)
+    assert img.save(str(img_path))
+    pix = theme.make_mascot_pixmap(img_path, target_height=225, opacity=0.58)
+    assert pix is not None
+    assert not pix.isNull()
+    assert pix.hasAlphaChannel()
+    assert pix.height() == 225
+
+    assert theme.make_mascot_pixmap(tmp_path / "missing.png") is None
+    corrupt_path = tmp_path / "corrupt.png"
+    corrupt_path.write_bytes(b"not-a-png")
+    assert theme.make_mascot_pixmap(corrupt_path) is None
+
+
+def test_shell_geometry_header_focus_mascot_and_priority_editor_polish(tmp_path: Path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+    from muvluv_assist.ui.app import MainWindow, PriorityListEditor
+
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        assert (win.width(), win.height()) == (960, 600)
+        assert (win.minimumWidth(), win.minimumHeight()) == (840, 500)
+
+        header_bar = win.findChild(QFrame, "HeaderBar")
+        assert header_bar is not None and header_bar.height() == 30
+        header_title = win.findChild(QLabel, "HeaderTitle")
+        assert header_title is not None
+        assert header_title.text().startswith("Muv-LuvAssist")
+        assert "▼" not in header_title.text()
+
+        nav_panel = win.findChild(QFrame, "NavPanel")
+        assert nav_panel is not None and nav_panel.width() == 128
+
+        assert win.log_panel.width() == 244
+        assert (win.size_grip.width(), win.size_grip.height()) == (14, 14)
+
+        # Long telemetry & error lines wrap cleanly without widening LogPanel beyond 244px
+        win._on_panel_updated("Run #3 | Area 050 | Node 9/15 | Ore: 100 | State: LOBBY | Mode: RUNNING")
+        app.processEvents()
+        assert win.log_panel.width() == 244
+        assert win.status_label.wordWrap() is True
+
+        win._on_worker_failed("Very long connection failure message from Direct Bridge at http://127.0.0.1:9999/state")
+        app.processEvents()
+        assert win.log_panel.width() == 244
+        assert win.status_label.text().startswith("ERROR | ")
+
+        # Translucent log viewport and mascot sizing/alpha
+        assert win.log_output.viewport().autoFillBackground() is False
+        if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
+            assert win.mascot_label is not None
+            pix = win.mascot_label.pixmap()
+            assert not pix.isNull()
+            assert pix.height() == 225
+            assert pix.hasAlphaChannel()
+
+        # Clickable shell & editor controls use NoFocus (no dotted focus rectangle)
+        for ctrl in (
+            win.nav_buttons["Maze Dive"],
+            win.nav_buttons["Setting"],
+            win.start_btn,
+            win.pause_btn,
+            win.stop_btn,
+            win.dry_run_check,
+            win.relic_editor.up_btn,
+            win.relic_editor.down_btn,
+            win.relic_editor.remove_btn,
+            *win.findChildren(QPushButton, "WindowCtrlBtn"),
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+        # PriorityListEditor styling, height policy, default row-0 highlight & boundary safety
+        assert win.relic_editor.up_btn.objectName() == "CompactToolBtn"
+        assert (win.relic_editor.up_btn.width(), win.relic_editor.up_btn.height()) == (24, 24)
+        assert win.relic_editor.list_widget.minimumHeight() == 96
+        assert win.relic_editor.list_widget.maximumHeight() > 1000
+        assert win.relic_editor.list_widget.currentRow() == 0
+        assert win.route_editor.list_widget.currentRow() == 0
+
+        ed = PriorityListEditor([], removable=True)
+        assert ed.list_widget.currentRow() == -1
+        ed.set_items([("Solo", True), ("Second", False)])
+        assert ed.list_widget.currentRow() == 0
+        ed._remove_selected()
+        assert ed.list_widget.count() == 1
+        assert ed.list_widget.currentRow() == 0
+        ed._remove_selected()
+        assert ed.list_widget.count() == 0
+        assert ed.list_widget.currentRow() == -1
+
+        ed.set_items([("A", True), ("B", False), ("C", True)])
+        ed.list_widget.setCurrentRow(1)
+        ed._remove_selected()
+        assert ed.list_widget.count() == 2
+        assert ed.list_widget.currentRow() == 1
+        ed._remove_selected()
+        assert ed.list_widget.count() == 1
+        assert ed.list_widget.currentRow() == 0
+    finally:
+        win.close()
+
+
+def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path: Path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QPushButton, QScrollArea, QSizePolicy
+    from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
+
+    app = _qt_app()
+    tracker_path = tmp_path / "tuneup_state.json"
+    tracker = TuneUpTracker.load(tracker_path)
+    tracker.record_item(
+        "Mining",
+        "",
+        "Mining Rate (Technical Report)",
+        current_lv=12,
+        max_lv=20,
+    )
+
+    cfg = AppConfig()
+    cfg.tune_up.use_tracker = True
+    cfg.tune_up.tracker_path = str(tracker_path)
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        scroll = win.stack.currentWidget()
+        assert isinstance(scroll, QScrollArea)
+        content = scroll.widget()
+        assert content is not None
+        assert content.findChildren(QGroupBox) == []
+
+        # Uniform Relic & Route sizing: Route expands without max-height cap
+        assert win.route_editor.list_widget.maximumHeight() > 1000
+        assert win.route_editor.height() >= 96
+        assert win.route_editor.height() >= win.relic_editor.height()
+        assert win.relic_add_btn.objectName() == "CompactToolBtn"
+        assert (win.relic_add_btn.width(), win.relic_add_btn.height()) == (24, 24)
+
+        # Clickable controls on Maze Dive have NoFocus
+        for ctrl in (
+            win.area_mode_current,
+            win.area_mode_fixed,
+            win.area_mode_progression,
+            win.auto_skip_check,
+            win.defeat_retry_radio,
+            win.defeat_stop_radio,
+            win.relic_add_btn,
+            win.relic_auto_fill_btn,
+            win.route_smart_risk_check,
+            win.tuneup_tracker_check,
+            win.tuneup_reset_tracker_btn,
+            *win.tuneup_tab_buttons.values(),
+            *win.tuneup_subtab_buttons.values(),
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+        # Tune Up status strip and tabs sit visibly inside initial 960x600 viewport
+        area_y = win.tuneup_area_lbl.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        assert 0 <= area_y < scroll.viewport().height()
+        daily_tab_btn = win.tuneup_tab_buttons["Daily"]
+        tab_y = daily_tab_btn.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        assert 0 <= tab_y
+        assert tab_y + daily_tab_btn.height() <= scroll.viewport().height()
+
+        assert win.tuneup_subtab_buttons["Skill Report I"].objectName() == "TuneUpSubTabBtn"
+
+        # Switching to Mining with [Lv12/20] badge hides subtabs and prevents horizontal overflow
+        win.tuneup_tab_buttons["Mining"].click()
+        immediate_labels = [lbl.text() for lbl in win.tuneup_items_panel.findChildren(QLabel)]
+        assert "Aggressive Skill Report I" not in immediate_labels
+        assert len(immediate_labels) == 3
+        assert all(text.startswith("Mining Rate") for text in immediate_labels)
+        assert win.tuneup_subtab_col.findChildren(QPushButton) == []
+
+        app.processEvents()
+        assert win.tuneup_subtab_col.isHidden()
+
+        item_labels = win.tuneup_items_panel.findChildren(QLabel)
+        assert "Aggressive Skill Report I" not in [lbl.text() for lbl in item_labels]
+        assert len(item_labels) == 3
+        assert all(lbl.text().startswith("Mining Rate") for lbl in item_labels)
+        assert any(
+            "Mining Rate (Technical Report) [Lv12/20]" in lbl.text()
+            for lbl in item_labels
+        )
+        for lbl in item_labels:
+            assert lbl.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
+        for combo in win.tuneup_items_panel.findChildren(QComboBox):
+            assert combo.width() == 92
+
+        for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
+            win.tuneup_tab_buttons[tab_name].click()
+            app.processEvents()
+            assert content.sizeHint().width() <= scroll.viewport().width()
+    finally:
+        win.close()
+
+
+def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QGroupBox, QScrollArea
+    from muvluv_assist.data.master_db import MasterDB
+
+    app = _qt_app()
+    fake_db = MasterDB(
+        tables={
+            "CharacterBaseMaster": [
+                {"Id": 1, "Name": "Meiya Mitsurugi (Long Variant Suit Name)"},
+            ],
+            "CharacterMaster": [
+                {
+                    "Id": 101,
+                    "CharacterBaseMasterId": 1,
+                    "Name": "Takemikazuchi Type-00R",
+                    "Attribute": 1,
+                },
+            ],
+        },
+        enums={},
+    )
+    monkeypatch.setattr("muvluv_assist.data.master_db.load_master_db", lambda **_kwargs: fake_db)
+
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        assert win.findChildren(QGroupBox) == []
+
+        for tab_name in ("Main", "Maze Dive", "Simulation", "Exercises", "Team Solver", "Setting"):
+            win.nav_buttons[tab_name].click()
+            app.processEvents()
+            page = win.stack.currentWidget()
+            assert isinstance(page, QScrollArea), f"{tab_name} should be a QScrollArea"
+            content = page.widget()
+            assert content is not None
+            assert content.sizeHint().width() <= page.viewport().width(), (
+                f"{tab_name} overflowed: content={content.sizeHint().width()} > viewport={page.viewport().width()}"
+            )
+            if tab_name == "Team Solver":
+                inner_scroll = page.findChild(QScrollArea)
+                assert inner_scroll is not None
+                assert inner_scroll.widget() is not None
+                assert inner_scroll.widget().sizeHint().width() <= inner_scroll.viewport().width(), (
+                    f"Team Solver roster overflowed: content={inner_scroll.widget().sizeHint().width()} "
+                    f"> viewport={inner_scroll.viewport().width()}"
+                )
+
+        # Clickable controls across migrated pages have NoFocus
+        for ctrl in (
+            win.extra_collect_all_check,
+            win.extra_do_all_check,
+            win.extra_idle_collect_check,
+            win.daily_run_extracurricular,
+            win.daily_run_idle,
+            win.daily_run_sim,
+            win.daily_run_exercises,
+            win.daily_run_maze,
+            win.refresh_main_status_btn,
+            win.rdp_launch_btn,
+            win.ex_auto_skip_check,
+            win.ex_stop_zero_attempts_check,
+            win.ex_equip_memory_check,
+            win.sim_auto_run_check,
+            win.sim_auto_skip_check,
+            win.sim_stop_zero_attempts_check,
+            win.sim_equip_memory_check,
+            win.setting_save_btn,
+            win.setting_load_btn,
+            win.setting_reset_btn,
+            win.bridge_bypass_skip_check,
+            win.bridge_toggle_noa_btn,
+            win.bridge_install_plugin_btn,
+            win.bridge_uninstall_plugin_btn,
+            win.solver_bulk_lv_btn,
+            win.solver_save_roster_btn,
+            win.solver_sync_roster_btn,
+            win.solver_inspect_btn,
+            win.solver_owned_only_check,
+            win.solver_solve_btn,
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert len(win._solver_rows) == 1
+        assert win._solver_rows[0][4].focusPolicy() == Qt.FocusPolicy.NoFocus
+    finally:
+        win.close()
+
+
+

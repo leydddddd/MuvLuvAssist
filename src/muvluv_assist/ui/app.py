@@ -14,7 +14,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QPoint, Qt, QThread, Signal
-from PySide6.QtGui import QIntValidator, QPixmap
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -25,9 +25,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -67,6 +67,22 @@ from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, res
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
 from muvluv_assist.simulation.runner import SimulationRunner
+from muvluv_assist.ui.theme import (
+    DEFAULT_WINDOW_SIZE,
+    GLASS_ALPHA,
+    HEADER_HEIGHT,
+    LOG_WIDTH,
+    MASCOT_HEIGHT,
+    MASCOT_OPACITY,
+    MIN_WINDOW_SIZE,
+    NAV_WIDTH,
+    apply_app_font,
+    apply_no_focus,
+    build_app_qss,
+    make_hairline,
+    make_mascot_pixmap,
+    make_section_card,
+)
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import (
     MAX_TIME_SCALE,
@@ -247,311 +263,6 @@ _CHEVRON_SVG = (_UI_DIR / "chevron_down.svg").as_posix()
 _CHEVRON_UP_SVG = (_UI_DIR / "chevron_up.svg").as_posix()
 _CHECK_SVG = (_UI_DIR / "check.svg").as_posix()
 
-_APP_QSS = f"""
-QWidget#RootWidget {{
-    background: transparent;
-    color: #162433;
-    font-family: "Bahnschrift", "Segoe UI", sans-serif;
-    font-size: 12px;
-}}
-QFrame#GlassContainer {{
-    background-color: rgba(216, 236, 252, 242);
-    border: 1px solid rgba(110, 172, 224, 210);
-    border-radius: 14px;
-}}
-QFrame#HeaderBar {{
-    background-color: rgba(232, 245, 255, 230);
-    border: 1px solid rgba(140, 194, 235, 165);
-    border-radius: 10px;
-}}
-QFrame#NavPanel, QFrame#CenterPanel, QFrame#LogPanel {{
-    background-color: rgba(228, 243, 254, 222);
-    border: 1px solid rgba(136, 190, 232, 165);
-    border-radius: 10px;
-}}
-QPushButton#NavButton {{
-    background-color: rgba(208, 227, 244, 180);
-    border: 1px solid rgba(145, 192, 228, 150);
-    border-radius: 8px;
-    padding: 8px 12px;
-    text-align: left;
-    color: #3b5066;
-    font-size: 12.5px;
-    font-weight: 500;
-}}
-QPushButton#NavButton:hover {{
-    background-color: rgba(192, 221, 244, 210);
-    color: #132538;
-}}
-QPushButton#NavButton:checked {{
-    background-color: rgba(196, 233, 248, 235);
-    border: 1px solid rgba(6, 182, 212, 175);
-    border-left: 5px solid #06b6d4;
-    color: #0e2438;
-    font-weight: 600;
-}}
-QGroupBox {{
-    background-color: rgba(238, 248, 255, 215);
-    border: 1px solid rgba(132, 188, 232, 160);
-    border-radius: 10px;
-    margin-top: 12px;
-    padding: 12px 12px 10px 12px;
-    font-weight: 600;
-    color: #152b40;
-}}
-QGroupBox::title {{
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 12px;
-    padding: 0 6px;
-    color: #0e7490;
-}}
-QCheckBox, QRadioButton {{
-    spacing: 8px;
-    color: #182b3d;
-}}
-QCheckBox::indicator, QRadioButton::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #67b6d6;
-    background-color: #eef9fc;
-}}
-QCheckBox::indicator {{
-    border-radius: 4px;
-}}
-QRadioButton::indicator {{
-    border-radius: 8px;
-}}
-QCheckBox::indicator:checked {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    image: url("{_CHECK_SVG}");
-}}
-QRadioButton::indicator:checked {{
-    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #06b6d4, stop:0.52 #06b6d4, stop:0.58 #eef9fc, stop:1 #eef9fc);
-    border: 1px solid #06b6d4;
-    border-radius: 8px;
-}}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-    background: transparent;
-}}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    background-color: #eaf7fb;
-    border: 1px solid #9fd0e6;
-    border-radius: 7px;
-    padding: 5px 10px;
-    color: #15283a;
-}}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 1px solid #06b6d4;
-}}
-QSpinBox, QDoubleSpinBox {{
-    padding: 5px 24px 5px 10px;
-}}
-QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
-    border: none;
-    background: transparent;
-    padding: 0 0 0 6px;
-}}
-QSpinBox::up-button, QDoubleSpinBox::up-button,
-QSpinBox::down-button, QDoubleSpinBox::down-button {{
-    width: 18px;
-    border-left: 1px solid rgba(120, 184, 224, 130);
-    background-color: rgba(6, 182, 212, 22);
-}}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-    image: url("{_CHEVRON_UP_SVG}");
-    width: 8px;
-    height: 8px;
-}}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-    image: url("{_CHEVRON_SVG}");
-    width: 8px;
-    height: 8px;
-}}
-QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
-QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
-    background-color: rgba(6, 182, 212, 55);
-}}
-QScrollArea, QWidget#ScrollContent {{
-    background: transparent;
-    border: none;
-}}
-QPushButton#TuneUpTabBtn {{
-    text-align: center;
-    padding: 6px 14px;
-    border-radius: 8px;
-    background-color: rgba(255, 255, 255, 165);
-    border: 1px solid rgba(135, 195, 226, 150);
-    color: #24394c;
-    font-weight: 500;
-}}
-QPushButton#TuneUpTabBtn:hover {{
-    background-color: rgba(235, 250, 255, 220);
-}}
-QPushButton#TuneUpTabBtn:checked {{
-    background-color: rgba(6, 182, 212, 34);
-    border: 1px solid #06b6d4;
-    border-bottom: 3px solid #06b6d4;
-    color: #0b2236;
-    font-weight: 700;
-}}
-QPushButton#NavPlaceholderBtn {{
-    text-align: left;
-    padding: 9px 14px;
-    border-radius: 9px;
-    background-color: rgba(255, 255, 255, 110);
-    border: 1px solid rgba(135, 195, 226, 95);
-    color: #5b7285;
-    font-weight: 500;
-}}
-QPushButton#NavPlaceholderBtn:hover {{
-    background-color: rgba(235, 250, 255, 160);
-}}
-QPushButton#NavPlaceholderBtn:checked {{
-    background-color: rgba(210, 242, 252, 210);
-    border-left: 4px solid #67c5dc;
-    color: #2c4356;
-}}
-QComboBox {{
-    padding-right: 28px;
-}}
-QComboBox::drop-down {{
-    subcontrol-origin: padding;
-    subcontrol-position: top right;
-    width: 24px;
-    border-left: 1px solid rgba(120, 184, 224, 130);
-    border-top-right-radius: 7px;
-    border-bottom-right-radius: 7px;
-    background-color: rgba(6, 182, 212, 22);
-}}
-QComboBox::down-arrow {{
-    image: url("{_CHEVRON_SVG}");
-    width: 12px;
-    height: 12px;
-}}
-QComboBox QAbstractItemView {{
-    background-color: #eef8fd;
-    border: 1px solid #7fc3e2;
-    border-radius: 6px;
-    selection-background-color: #bce8f7;
-    selection-color: #0e2438;
-}}
-QListWidget {{
-    background-color: #eaf7fb;
-    border: 1px solid #9fd0e6;
-    border-radius: 8px;
-    padding: 4px;
-}}
-QListWidget::item {{
-    padding: 3px 4px;
-    border-radius: 4px;
-}}
-QListWidget::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #67b6d6;
-    border-radius: 4px;
-    background-color: #eef9fc;
-}}
-QListWidget::indicator:checked {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    image: url("{_CHECK_SVG}");
-}}
-QScrollBar:vertical {{
-    background: transparent;
-    width: 8px;
-    margin: 4px 0 4px 0;
-}}
-QScrollBar::handle:vertical {{
-    background: rgba(6, 182, 212, 110);
-    border-radius: 4px;
-    min-height: 24px;
-}}
-QScrollBar::handle:vertical:hover {{
-    background: rgba(6, 182, 212, 180);
-}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0px;
-}}
-QPlainTextEdit#LogText {{
-    background-color: rgba(237, 248, 255, 185);
-    border: 1px solid rgba(136, 190, 232, 175);
-    border-radius: 8px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    font-size: 10.5px;
-    color: #142738;
-}}
-QLabel#LogHeader {{
-    background-color: rgba(196, 228, 248, 220);
-    border: 1px solid rgba(110, 178, 224, 170);
-    border-radius: 7px;
-    padding: 5px;
-    font-weight: 600;
-    color: #0e4a66;
-}}
-QLabel#PanelStatus {{
-    background-color: rgba(235, 249, 255, 215);
-    border: 1px solid rgba(120, 188, 228, 170);
-    border-radius: 7px;
-    padding: 6px 8px;
-    font-family: "Cascadia Mono", "Consolas", monospace;
-    font-size: 11px;
-    color: #0e4a66;
-}}
-QPushButton#ActionPrimary {{
-    background-color: #06b6d4;
-    border: 1px solid #0891b2;
-    border-radius: 7px;
-    padding: 7px 12px;
-    font-weight: 600;
-    color: #ffffff;
-}}
-QPushButton#ActionPrimary:hover {{
-    background-color: #0891b2;
-}}
-QPushButton#ActionPrimary:disabled {{
-    background-color: #9ed8e6;
-    border-color: #8cc4d2;
-}}
-QPushButton#ActionSecondary {{
-    background-color: rgba(230, 245, 250, 230);
-    border: 1px solid #96cbe0;
-    border-radius: 7px;
-    padding: 6px 10px;
-    color: #163246;
-}}
-QPushButton#ActionSecondary:hover {{
-    background-color: #d5eef7;
-}}
-QPushButton#ActionDanger {{
-    background-color: rgba(254, 226, 226, 235);
-    border: 1px solid #fca5a5;
-    border-radius: 7px;
-    padding: 7px 12px;
-    font-weight: 600;
-    color: #881337;
-}}
-QPushButton#ActionDanger:hover {{
-    background-color: #fecaca;
-}}
-QPushButton#WindowCtrlBtn {{
-    background-color: rgba(255, 255, 255, 130);
-    border: 1px solid rgba(120, 184, 224, 150);
-    border-radius: 7px;
-    color: #1e3a52;
-    font-family: "Segoe UI", sans-serif;
-    font-weight: 600;
-    font-size: 14px;
-    padding-bottom: 2px;
-}}
-QPushButton#WindowCtrlBtn:hover {{
-    background-color: rgba(6, 182, 212, 55);
-    border-color: #06b6d4;
-}}
-"""
-
 
 def _find_mascot_path() -> Path | None:
     return find_resource("mascot.png", anchor_file=__file__)
@@ -598,6 +309,29 @@ def _infer_sub_tab(tab: str, item: str, explicit_sub_tab: str | None = None) -> 
     return _DEFAULT_SUBTAB_BY_ITEM.get(item)
 
 
+def _clear_layout(
+    layout: QLayout,
+    *,
+    before_detach: Callable[[QWidget], None] | None = None,
+) -> None:
+    """Immediately detach and schedule deletion for all widgets and nested layouts."""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        widget = item.widget()
+        if widget is not None:
+            if before_detach is not None:
+                before_detach(widget)
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        else:
+            child_layout = item.layout()
+            if child_layout is not None:
+                _clear_layout(child_layout, before_detach=before_detach)
+
+
 class PriorityListEditor(QWidget):
     """Checkable, reorderable priority list with Up/Down buttons."""
 
@@ -608,28 +342,32 @@ class PriorityListEditor(QWidget):
         layout.setSpacing(6)
 
         self.list_widget = QListWidget(self)
-        self.list_widget.setMinimumHeight(110)
+        self.list_widget.setMinimumHeight(96)
         self.set_items(items)
         layout.addWidget(self.list_widget, 1)
 
         btn_col = QVBoxLayout()
+        btn_col.setContentsMargins(0, 0, 0, 0)
         btn_col.setSpacing(4)
         self.up_btn = QPushButton("▲", self)
-        self.up_btn.setObjectName("ActionSecondary")
-        self.up_btn.setFixedWidth(34)
+        self.up_btn.setObjectName("CompactToolBtn")
+        self.up_btn.setFixedSize(24, 24)
+        apply_no_focus(self.up_btn)
         self.up_btn.clicked.connect(lambda: self._move_selected(-1))
 
         self.down_btn = QPushButton("▼", self)
-        self.down_btn.setObjectName("ActionSecondary")
-        self.down_btn.setFixedWidth(34)
+        self.down_btn.setObjectName("CompactToolBtn")
+        self.down_btn.setFixedSize(24, 24)
+        apply_no_focus(self.down_btn)
         self.down_btn.clicked.connect(lambda: self._move_selected(1))
 
         btn_col.addWidget(self.up_btn)
         btn_col.addWidget(self.down_btn)
         if removable:
             self.remove_btn = QPushButton("×", self)
-            self.remove_btn.setObjectName("ActionSecondary")
-            self.remove_btn.setFixedWidth(34)
+            self.remove_btn.setObjectName("CompactToolBtn")
+            self.remove_btn.setFixedSize(24, 24)
+            apply_no_focus(self.remove_btn)
             self.remove_btn.clicked.connect(self._remove_selected)
             btn_col.addWidget(self.remove_btn)
         btn_col.addStretch(1)
@@ -648,6 +386,8 @@ class PriorityListEditor(QWidget):
             if tooltips and label in tooltips:
                 item.setToolTip(tooltips[label])
             self.list_widget.addItem(item)
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
 
     def checked_labels(self) -> list[str]:
         out: list[str] = []
@@ -670,8 +410,14 @@ class PriorityListEditor(QWidget):
 
     def _remove_selected(self) -> None:
         row = self.list_widget.currentRow()
-        if row >= 0:
-            self.list_widget.takeItem(row)
+        if row < 0:
+            return
+        self.list_widget.takeItem(row)
+        remaining = self.list_widget.count()
+        if remaining > 0:
+            self.list_widget.setCurrentRow(min(row, remaining - 1))
+        else:
+            self.list_widget.setCurrentRow(-1)
 
     def add_item(self, label: str, checked: bool = True, tooltip: str = "") -> bool:
         for idx in range(self.list_widget.count()):
@@ -955,9 +701,17 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Muv-LuvAssist v{__version__}")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(980, 560)
-        self.resize(1180, 680)
-        self.setStyleSheet(_APP_QSS)
+        self.setMinimumSize(*MIN_WINDOW_SIZE)
+        self.resize(*DEFAULT_WINDOW_SIZE)
+        apply_app_font(QApplication.instance())
+        self.setStyleSheet(
+            build_app_qss(
+                _CHECK_SVG,
+                _CHEVRON_SVG,
+                _CHEVRON_UP_SVG,
+                glass_alpha=GLASS_ALPHA,
+            )
+        )
 
         self._build_ui()
         self.rdp_log_signal.connect(self.append_log)
@@ -971,14 +725,15 @@ class MainWindow(QMainWindow):
 
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(6, 6, 6, 6)
+        root_layout.setSpacing(0)
 
         self.glass_container = QFrame(root)
         self.glass_container.setObjectName("GlassContainer")
         root_layout.addWidget(self.glass_container)
 
         outer = QVBoxLayout(self.glass_container)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         outer.addWidget(self._build_header_bar())
 
@@ -992,7 +747,8 @@ class MainWindow(QMainWindow):
             self._solver_db_error = str(exc)
 
         body = QHBoxLayout()
-        body.setSpacing(10)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         body.addWidget(self._build_nav_panel())
         self.center_panel = self._build_center_panel()
         body.addWidget(self.center_panel, 1)
@@ -1003,22 +759,24 @@ class MainWindow(QMainWindow):
         self.mascot_label: QLabel | None = None
         mascot_path = _find_mascot_path()
         if mascot_path is not None:
-            pix = QPixmap(str(mascot_path))
-            if not pix.isNull():
+            faded = make_mascot_pixmap(
+                mascot_path,
+                target_height=MASCOT_HEIGHT,
+                opacity=MASCOT_OPACITY,
+            )
+            if faded is not None:
                 lbl = QLabel(self.log_panel)
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                scaled = pix.scaledToHeight(
-                    305, Qt.TransformationMode.SmoothTransformation
-                )
-                lbl.setPixmap(scaled)
-                lbl.resize(scaled.size())
+                lbl.setStyleSheet("background: transparent;")
+                lbl.setPixmap(faded)
+                lbl.resize(faded.size())
                 lbl.lower()
                 lbl.show()
                 self.mascot_label = lbl
                 self._position_mascot()
 
         self.size_grip = QSizeGrip(self.glass_container)
-        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setFixedSize(14, 14)
         self.size_grip.setStyleSheet("background: transparent;")
         self._update_start_button_for_tab(self.stack.currentIndex())
 
@@ -1033,11 +791,11 @@ class MainWindow(QMainWindow):
             return
         box = self.log_output.geometry()
         if box.width() > 0 and box.height() > 0:
-            x = max(box.left() + 4, box.right() - self.mascot_label.width() - 6)
+            x = max(box.left() + 4, box.right() - self.mascot_label.width() - 4)
             y = max(box.top() + 4, box.bottom() - self.mascot_label.height() - 1)
         else:
-            x = max(8, self.log_panel.width() - self.mascot_label.width() - 14)
-            y = max(8, self.log_panel.height() - self.mascot_label.height() - 120)
+            x = max(8, self.log_panel.width() - self.mascot_label.width() - 12)
+            y = max(8, self.log_panel.height() - self.mascot_label.height() - 110)
         self.mascot_label.move(x, y)
         self.mascot_label.lower()
 
@@ -1052,23 +810,28 @@ class MainWindow(QMainWindow):
     def _build_header_bar(self) -> QFrame:
         bar = _DraggableHeaderBar(self)
         bar.setObjectName("HeaderBar")
+        bar.setFixedHeight(HEADER_HEIGHT)
         layout = QHBoxLayout(bar)
-        layout.setContentsMargins(14, 8, 10, 8)
+        layout.setContentsMargins(10, 0, 6, 0)
+        layout.setSpacing(6)
 
-        title = QLabel(f"▼   Muv-LuvAssist  |  v{__version__}", bar)
-        title.setStyleSheet("font-weight: 600; font-size: 13.5px; color: #12324d;")
+        title = QLabel(f"Muv-LuvAssist  |  v{__version__}", bar)
+        title.setObjectName("HeaderTitle")
         layout.addWidget(title)
         layout.addStretch(1)
 
         min_btn = QPushButton("–", bar)
         min_btn.setObjectName("WindowCtrlBtn")
-        min_btn.setFixedSize(28, 28)
+        min_btn.setFixedSize(24, 22)
+        apply_no_focus(min_btn)
         min_btn.clicked.connect(self.showMinimized)
         layout.addWidget(min_btn)
 
         close_btn = QPushButton("×", bar)
         close_btn.setObjectName("WindowCtrlBtn")
-        close_btn.setFixedSize(28, 28)
+        close_btn.setProperty("closeBtn", "true")
+        close_btn.setFixedSize(24, 22)
+        apply_no_focus(close_btn)
         close_btn.clicked.connect(self.close)
         layout.addWidget(close_btn)
         return bar
@@ -1076,10 +839,10 @@ class MainWindow(QMainWindow):
     def _build_nav_panel(self) -> QFrame:
         panel = QFrame(self)
         panel.setObjectName("NavPanel")
-        panel.setFixedWidth(185)
+        panel.setFixedWidth(NAV_WIDTH)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 12, 10, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(6, 8, 6, 8)
+        layout.setSpacing(3)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -1093,20 +856,22 @@ class MainWindow(QMainWindow):
             btn = QPushButton(name, panel)
             btn.setObjectName("NavButton")
             btn.setCheckable(True)
+            apply_no_focus(btn)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons[name] = btn
             layout.addWidget(btn)
 
-        divider = QFrame(panel)
-        divider.setFixedHeight(1)
-        divider.setStyleSheet("background-color: rgba(120, 184, 224, 120);")
+        divider = make_hairline(panel)
+        layout.addSpacing(3)
         layout.addWidget(divider)
+        layout.addSpacing(3)
 
         for name in placeholder_tabs:
             idx = _NAV_TABS.index(name)
             btn = QPushButton(name, panel)
             btn.setObjectName("NavPlaceholderBtn")
             btn.setCheckable(True)
+            apply_no_focus(btn)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons[name] = btn
             layout.addWidget(btn)
@@ -1117,6 +882,7 @@ class MainWindow(QMainWindow):
         setting_btn = QPushButton("Setting", panel)
         setting_btn.setObjectName("NavButton")
         setting_btn.setCheckable(True)
+        apply_no_focus(setting_btn)
         self.nav_group.addButton(setting_btn, setting_idx)
         self.nav_buttons["Setting"] = setting_btn
         layout.addWidget(setting_btn)
@@ -1128,7 +894,8 @@ class MainWindow(QMainWindow):
         panel = QFrame(self)
         panel.setObjectName("CenterPanel")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.stack = QStackedWidget(panel)
         self.stack.addWidget(self._build_main_page())
@@ -1146,7 +913,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(maze_idx)
         return panel
 
-    def _build_main_page(self) -> QWidget:
+    def _build_main_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1155,75 +922,96 @@ class MainWindow(QMainWindow):
         page = QWidget(scroll)
         page.setObjectName("ScrollContent")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(6, 6, 8, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        extra_box = QGroupBox("Extracurricular && Idle Mining", page)
-        extra_layout = QVBoxLayout(extra_box)
+        extra_box, extra_layout = make_section_card("Extracurricular & Idle Mining", page)
         self.extra_collect_all_check = QCheckBox(
             "Collect All Finished Extracurricular Assignments", extra_box
         )
         self.extra_do_all_check = QCheckBox(
             "Do All (Dispatch Unset Extracurricular Slots)", extra_box
         )
-        self.extra_idle_collect_check = QCheckBox(
-            "Idle Mining Collect", extra_box
-        )
+        self.extra_idle_collect_check = QCheckBox("Idle Mining Collect", extra_box)
+        for chk in (
+            self.extra_collect_all_check,
+            self.extra_do_all_check,
+            self.extra_idle_collect_check,
+        ):
+            apply_no_focus(chk)
+            extra_layout.addWidget(chk)
+
         gem_note = QLabel(
             "Gem Safety: Paid Volunteer refresh (100 gems) and Idle Time Saving (50 gems) "
             "remain disabled by default.",
             extra_box,
         )
+        gem_note.setObjectName("MutedHint")
         gem_note.setWordWrap(True)
-        gem_note.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #365066;")
-        extra_layout.addWidget(self.extra_collect_all_check)
-        extra_layout.addWidget(self.extra_do_all_check)
-        extra_layout.addWidget(self.extra_idle_collect_check)
         extra_layout.addWidget(gem_note)
         layout.addWidget(extra_box)
 
-        daily_box = QGroupBox("Daily Routine Sequencer", page)
-        daily_layout = QVBoxLayout(daily_box)
-        self.daily_run_extracurricular = QCheckBox(
-            "1. Extracurricular Activities", daily_box
-        )
+        daily_box, daily_layout = make_section_card("Daily Routine Sequencer", page)
+        daily_grid = QGridLayout()
+        daily_grid.setContentsMargins(0, 0, 0, 0)
+        daily_grid.setHorizontalSpacing(12)
+        daily_grid.setVerticalSpacing(4)
+        daily_grid.setColumnStretch(0, 1)
+        daily_grid.setColumnStretch(1, 1)
+
+        self.daily_run_extracurricular = QCheckBox("1. Extracurricular Activities", daily_box)
         self.daily_run_idle = QCheckBox("2. Idle Mining Collect", daily_box)
         self.daily_run_sim = QCheckBox("3. Battle Simulation", daily_box)
         self.daily_run_exercises = QCheckBox("4. Exercises (Tactical)", daily_box)
         self.daily_run_maze = QCheckBox("5. Maze Dive", daily_box)
-        daily_layout.addWidget(self.daily_run_extracurricular)
-        daily_layout.addWidget(self.daily_run_idle)
-        daily_layout.addWidget(self.daily_run_sim)
-        daily_layout.addWidget(self.daily_run_exercises)
-        daily_layout.addWidget(self.daily_run_maze)
+        for row_i, col_i, chk in (
+            (0, 0, self.daily_run_extracurricular),
+            (1, 0, self.daily_run_idle),
+            (2, 0, self.daily_run_sim),
+            (0, 1, self.daily_run_exercises),
+            (1, 1, self.daily_run_maze),
+        ):
+            apply_no_focus(chk)
+            daily_grid.addWidget(chk, row_i, col_i)
+        daily_layout.addLayout(daily_grid)
         layout.addWidget(daily_box)
 
-        status_box = QGroupBox("MemoryDB Daily Status", page)
-        status_layout = QVBoxLayout(status_box)
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
+
+        status_box, status_layout = make_section_card("MemoryDB Daily Status", page)
         self.main_status_lbl = QLabel(
             "Click Refresh Status to query live MemoryDB telemetry (/state).",
             status_box,
         )
         self.main_status_lbl.setWordWrap(True)
-        self.main_status_lbl.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #163246;")
+        self.main_status_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.refresh_main_status_btn = QPushButton("Refresh Status", status_box)
         self.refresh_main_status_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.refresh_main_status_btn)
         self.refresh_main_status_btn.clicked.connect(self._refresh_main_status)
         status_layout.addWidget(self.main_status_lbl)
+        status_layout.addStretch(1)
         status_layout.addWidget(self.refresh_main_status_btn)
-        layout.addWidget(status_box)
+        bottom_row.addWidget(status_box, 1)
 
-        rdp_box = QGroupBox("Background Session (Local RDP)", page)
-        rdp_layout = QVBoxLayout(rdp_box)
+        rdp_box, rdp_layout = make_section_card("Background Session (Local RDP)", page)
         host_row = QHBoxLayout()
+        host_row.setSpacing(6)
         host_row.addWidget(QLabel("Target Host:", rdp_box))
         self.rdp_host_input = QLineEdit("127.0.0.1", rdp_box)
         self.rdp_host_input.setPlaceholderText("127.0.0.1 or Hyper-V VM IP")
+        self.rdp_host_input.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
         host_row.addWidget(self.rdp_host_input, 1)
         rdp_layout.addLayout(host_row)
 
-        self.rdp_launch_btn = QPushButton("Setup & Launch Local RDP", rdp_box)
+        self.rdp_launch_btn = QPushButton("Setup && Launch Local RDP", rdp_box)
         self.rdp_launch_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.rdp_launch_btn)
         self.rdp_launch_btn.clicked.connect(self.launch_local_rdp)
         rdp_layout.addWidget(self.rdp_launch_btn)
 
@@ -1232,11 +1020,14 @@ class MainWindow(QMainWindow):
             "and open mstsc. Use a Hyper-V VM / 2nd PC IP to keep this desktop unlocked.",
             rdp_box,
         )
+        rdp_note.setObjectName("MutedHint")
         rdp_note.setWordWrap(True)
-        rdp_note.setStyleSheet("font-weight: 400; font-size: 11.5px; color: #365066;")
+        rdp_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         rdp_layout.addWidget(rdp_note)
-        layout.addWidget(rdp_box)
+        rdp_layout.addStretch(1)
+        bottom_row.addWidget(rdp_box, 1)
 
+        layout.addLayout(bottom_row)
         layout.addStretch(1)
         scroll.setWidget(page)
         return scroll
@@ -1335,7 +1126,30 @@ class MainWindow(QMainWindow):
         self.main_status_lbl.setText(summary)
         self.refresh_main_status_btn.setEnabled(True)
 
-    def _build_exercises_page(self) -> QWidget:
+    def _make_auto_formation_card(
+        self, parent: QWidget
+    ) -> tuple[QFrame, _NoWheelComboBox, QCheckBox]:
+        """Build the shared Auto Formation SectionCard for Exercises and Simulation."""
+        form_box, form_layout = make_section_card("Auto Formation", parent)
+        form_row = QHBoxLayout()
+        form_row.setSpacing(6)
+        form_row.addWidget(QLabel("Before Deploy:", form_box))
+        combo = _NoWheelComboBox(form_box)
+        for label, key in (
+            ("None (Keep Current)", "none"),
+            ("Attack", "attack"),
+            ("Defense", "defense"),
+            ("Balance", "balance"),
+        ):
+            combo.addItem(label, userData=key)
+        form_row.addWidget(combo, 1)
+        form_layout.addLayout(form_row)
+        equip_check = QCheckBox("Equip a Memory to each student (on Auto)", form_box)
+        apply_no_focus(equip_check)
+        form_layout.addWidget(equip_check)
+        return form_box, combo, equip_check
+
+    def _build_exercises_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1344,31 +1158,35 @@ class MainWindow(QMainWindow):
         content = QWidget(scroll)
         content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(6, 6, 8, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        diff_box = QGroupBox("Difficulty", content)
-        diff_layout = QHBoxLayout(diff_box)
-        diff_layout.addWidget(QLabel("Target Difficulty:", diff_box))
+        diff_box, diff_layout = make_section_card("Difficulty", content)
+        diff_row = QHBoxLayout()
+        diff_row.setSpacing(6)
+        diff_row.addWidget(QLabel("Target Difficulty:", diff_box))
         self.ex_difficulty_combo = _NoWheelComboBox(diff_box)
         for key in VALID_EXERCISE_DIFFICULTIES:
             self.ex_difficulty_combo.addItem(
                 _EXERCISE_DIFFICULTY_LABELS.get(key, key.title()), userData=key
             )
-        diff_layout.addWidget(self.ex_difficulty_combo, 1)
+        diff_row.addWidget(self.ex_difficulty_combo, 1)
+        diff_layout.addLayout(diff_row)
         layout.addWidget(diff_box)
 
-        run_box = QGroupBox("Run && Defeat Policy", content)
-        run_layout = QVBoxLayout(run_box)
+        run_box, run_layout = make_section_card("Run & Defeat Policy", content)
         self.ex_auto_skip_check = QCheckBox("Auto Skip Combat", run_box)
+        apply_no_focus(self.ex_auto_skip_check)
         self.ex_stop_zero_attempts_check = QCheckBox(
             "Stop cleanly when 0 daily attempts remain", run_box
         )
+        apply_no_focus(self.ex_stop_zero_attempts_check)
         defeat_row = QHBoxLayout()
+        defeat_row.setSpacing(6)
         defeat_row.addWidget(QLabel("Max Defeat Retries (0 = stop on 1st defeat):", run_box))
         self.ex_max_defeat_spin = QSpinBox(run_box)
         self.ex_max_defeat_spin.setRange(0, 20)
-        self.ex_max_defeat_spin.setFixedWidth(80)
+        self.ex_max_defeat_spin.setFixedWidth(72)
         defeat_row.addWidget(self.ex_max_defeat_spin)
         defeat_row.addStretch(1)
         run_layout.addWidget(self.ex_auto_skip_check)
@@ -1376,24 +1194,9 @@ class MainWindow(QMainWindow):
         run_layout.addLayout(defeat_row)
         layout.addWidget(run_box)
 
-        form_box = QGroupBox("Auto Formation", content)
-        form_layout = QVBoxLayout(form_box)
-        form_row = QHBoxLayout()
-        form_row.addWidget(QLabel("Before Deploy:", form_box))
-        self.ex_auto_form_combo = _NoWheelComboBox(form_box)
-        for label, key in (
-            ("None (Keep Current)", "none"),
-            ("Attack", "attack"),
-            ("Defense", "defense"),
-            ("Balance", "balance"),
-        ):
-            self.ex_auto_form_combo.addItem(label, userData=key)
-        form_row.addWidget(self.ex_auto_form_combo, 1)
-        form_layout.addLayout(form_row)
-        self.ex_equip_memory_check = QCheckBox(
-            "Equip a Memory to each student (on Auto)", form_box
+        form_box, self.ex_auto_form_combo, self.ex_equip_memory_check = (
+            self._make_auto_formation_card(content)
         )
-        form_layout.addWidget(self.ex_equip_memory_check)
         layout.addWidget(form_box)
 
         note = QLabel(
@@ -1401,15 +1204,16 @@ class MainWindow(QMainWindow):
             "(uses Direct Bridge / OCR and Dry Run settings).",
             content,
         )
+        note.setObjectName("MutedHint")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #365066; font-style: italic;")
+        note.setStyleSheet("font-style: italic;")
         layout.addWidget(note)
         layout.addStretch(1)
 
         scroll.setWidget(content)
         return scroll
 
-    def _build_simulation_page(self) -> QWidget:
+    def _build_simulation_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1418,12 +1222,13 @@ class MainWindow(QMainWindow):
         content = QWidget(scroll)
         content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(6, 6, 8, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        tower_box = QGroupBox("Tower Selector", content)
-        tower_layout = QHBoxLayout(tower_box)
-        tower_layout.addWidget(QLabel("Target Tower:", tower_box))
+        tower_box, tower_layout = make_section_card("Tower Selector", content)
+        tower_row = QHBoxLayout()
+        tower_row.setSpacing(6)
+        tower_row.addWidget(QLabel("Target Tower:", tower_box))
         self.sim_tower_combo = _NoWheelComboBox(tower_box)
         for label, key in (
             ("All Attributes", "all_attributes"),
@@ -1434,51 +1239,39 @@ class MainWindow(QMainWindow):
             ("Daily Towers -> All Attributes", "daily_then_all"),
         ):
             self.sim_tower_combo.addItem(label, userData=key)
-        tower_layout.addWidget(self.sim_tower_combo, 1)
+        tower_row.addWidget(self.sim_tower_combo, 1)
+        tower_layout.addLayout(tower_row)
         layout.addWidget(tower_box)
 
-        run_box = QGroupBox("Run && Defeat Policy", content)
-        run_layout = QVBoxLayout(run_box)
+        run_box, run_layout = make_section_card("Run & Defeat Policy", content)
         self.sim_auto_run_check = QCheckBox(
             "Auto Run (advance stages continuously)", run_box
         )
-        self.sim_auto_skip_check = QCheckBox(
-            "Auto Skip Combat", run_box
-        )
+        self.sim_auto_skip_check = QCheckBox("Auto Skip Combat", run_box)
         self.sim_stop_zero_attempts_check = QCheckBox(
             "Stop cleanly when 0 daily attempts remain", run_box
         )
+        for chk in (
+            self.sim_auto_run_check,
+            self.sim_auto_skip_check,
+            self.sim_stop_zero_attempts_check,
+        ):
+            apply_no_focus(chk)
+            run_layout.addWidget(chk)
         defeat_row = QHBoxLayout()
+        defeat_row.setSpacing(6)
         defeat_row.addWidget(QLabel("Max Defeat Retries (0 = stop on 1st defeat):", run_box))
         self.sim_max_defeat_spin = QSpinBox(run_box)
         self.sim_max_defeat_spin.setRange(0, 20)
-        self.sim_max_defeat_spin.setFixedWidth(80)
+        self.sim_max_defeat_spin.setFixedWidth(72)
         defeat_row.addWidget(self.sim_max_defeat_spin)
         defeat_row.addStretch(1)
-        run_layout.addWidget(self.sim_auto_run_check)
-        run_layout.addWidget(self.sim_auto_skip_check)
-        run_layout.addWidget(self.sim_stop_zero_attempts_check)
         run_layout.addLayout(defeat_row)
         layout.addWidget(run_box)
 
-        form_box = QGroupBox("Auto Formation", content)
-        form_layout = QVBoxLayout(form_box)
-        form_row = QHBoxLayout()
-        form_row.addWidget(QLabel("Before Deploy:", form_box))
-        self.sim_auto_form_combo = _NoWheelComboBox(form_box)
-        for label, key in (
-            ("None (Keep Current)", "none"),
-            ("Attack", "attack"),
-            ("Defense", "defense"),
-            ("Balance", "balance"),
-        ):
-            self.sim_auto_form_combo.addItem(label, userData=key)
-        form_row.addWidget(self.sim_auto_form_combo, 1)
-        form_layout.addLayout(form_row)
-        self.sim_equip_memory_check = QCheckBox(
-            "Equip a Memory to each student (on Auto)", form_box
+        form_box, self.sim_auto_form_combo, self.sim_equip_memory_check = (
+            self._make_auto_formation_card(content)
         )
-        form_layout.addWidget(self.sim_equip_memory_check)
         layout.addWidget(form_box)
 
         note = QLabel(
@@ -1486,8 +1279,9 @@ class MainWindow(QMainWindow):
             "(uses Combat Auto Skip and Dry Run settings).",
             content,
         )
+        note.setObjectName("MutedHint")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #365066; font-style: italic;")
+        note.setStyleSheet("font-style: italic;")
         layout.addWidget(note)
         layout.addStretch(1)
 
@@ -1547,8 +1341,9 @@ class MainWindow(QMainWindow):
         page = QWidget(self)
         layout = QVBoxLayout(page)
         lbl = QLabel("Coming Soon....", page)
+        lbl.setObjectName("MutedHint")
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setStyleSheet("font-style: italic; font-size: 16px; color: #3d4d5e;")
+        lbl.setStyleSheet("font-style: italic; font-size: 13px;")
         layout.addWidget(lbl)
         return page
 
@@ -1561,29 +1356,33 @@ class MainWindow(QMainWindow):
         page = QWidget(scroll)
         page.setObjectName("ScrollContent")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        cfg_box = QGroupBox("Configuration", page)
-        cfg_layout = QVBoxLayout(cfg_box)
-        cfg_layout.setSpacing(8)
+        cfg_box, cfg_layout = make_section_card("Configuration", page)
 
         cfg_layout.addWidget(QLabel("Config File:", cfg_box))
         self.setting_config_path_lbl = QLabel(str(self.config_path), cfg_box)
+        self.setting_config_path_lbl.setObjectName("MonoStat")
         self.setting_config_path_lbl.setWordWrap(True)
-        self.setting_config_path_lbl.setStyleSheet("color: #354759;")
+        self.setting_config_path_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         cfg_layout.addWidget(self.setting_config_path_lbl)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        btn_row.setSpacing(6)
         self.setting_save_btn = QPushButton("Save", cfg_box)
         self.setting_save_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.setting_save_btn)
         self.setting_save_btn.clicked.connect(self.save_current_config)
         self.setting_load_btn = QPushButton("Load", cfg_box)
         self.setting_load_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.setting_load_btn)
         self.setting_load_btn.clicked.connect(self.load_saved_config)
         self.setting_reset_btn = QPushButton("Reset", cfg_box)
         self.setting_reset_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.setting_reset_btn)
         self.setting_reset_btn.clicked.connect(self.reset_default_config)
         btn_row.addWidget(self.setting_save_btn)
         btn_row.addWidget(self.setting_load_btn)
@@ -1596,11 +1395,12 @@ class MainWindow(QMainWindow):
             "Reset restores default settings.",
             cfg_box,
         )
+        note.setObjectName("MutedHint")
         note.setWordWrap(True)
-        note.setStyleSheet("font-size: 11px; color: #546677;")
         cfg_layout.addWidget(note)
 
         exec_row = QHBoxLayout()
+        exec_row.setSpacing(6)
         exec_row.addWidget(QLabel("Execution Mode:", cfg_box))
         self.execution_mode_combo = _NoWheelComboBox(cfg_box)
         self.execution_mode_combo.addItem("Foreground", "foreground")
@@ -1614,20 +1414,22 @@ class MainWindow(QMainWindow):
         cfg_layout.addLayout(exec_row)
         layout.addWidget(cfg_box)
 
-        self.bridge_options_box = QGroupBox("Direct Bridge Options", page)
+        self.bridge_options_box, battle_layout = make_section_card("Direct Bridge Options", page)
         battle_box = self.bridge_options_box
-        battle_layout = QVBoxLayout(battle_box)
-        battle_layout.setSpacing(8)
 
         self.bridge_bypass_skip_check = QCheckBox("Bypass Animation", battle_box)
+        apply_no_focus(self.bridge_bypass_skip_check)
         self.bridge_bypass_skip_check.setChecked(bool(self.cfg.window.bypass_skip_lock))
         battle_layout.addWidget(self.bridge_bypass_skip_check)
 
         spd_row = QHBoxLayout()
+        spd_row.setSpacing(6)
         spd_row.addWidget(QLabel("Global Speed Modifier (1.0x - 10.0x):", battle_box))
+        spd_row.addStretch(1)
         self.bridge_time_scale_spin = QDoubleSpinBox(battle_box)
         self.bridge_time_scale_spin.setRange(MIN_TIME_SCALE, MAX_TIME_SCALE)
         self.bridge_time_scale_spin.setSingleStep(0.1)
+        self.bridge_time_scale_spin.setFixedWidth(84)
         self.bridge_time_scale_spin.setToolTip(
             "Global Unity Time.timeScale (1.0x–10.0x). 2x–4x is generally smooth; "
             "5x–10x is experimental and may cause animation or transition stutter."
@@ -1639,29 +1441,36 @@ class MainWindow(QMainWindow):
         battle_layout.addLayout(spd_row)
 
         int_row = QHBoxLayout()
+        int_row.setSpacing(6)
         int_row.addWidget(QLabel("Min Battle Interval (s):", battle_box))
+        int_row.addStretch(1)
         self.bridge_min_interval_spin = QDoubleSpinBox(battle_box)
         self.bridge_min_interval_spin.setRange(0.0, 30.0)
         self.bridge_min_interval_spin.setSingleStep(0.5)
+        self.bridge_min_interval_spin.setFixedWidth(84)
         self.bridge_min_interval_spin.setValue(max(0.0, float(self.cfg.window.min_battle_interval_sec)))
         int_row.addWidget(self.bridge_min_interval_spin)
         battle_layout.addLayout(int_row)
 
         self.bridge_toggle_noa_btn = QPushButton("Toggle NoaDebugger Overlay", battle_box)
         self.bridge_toggle_noa_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.bridge_toggle_noa_btn)
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
         plugin_row = QHBoxLayout()
+        plugin_row.setSpacing(6)
         self.bridge_install_plugin_btn = QPushButton("Install / Update Bridge Plugin...", battle_box)
         self.bridge_install_plugin_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.bridge_install_plugin_btn)
         self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
-        plugin_row.addWidget(self.bridge_install_plugin_btn)
+        plugin_row.addWidget(self.bridge_install_plugin_btn, 1)
 
         self.bridge_uninstall_plugin_btn = QPushButton("Uninstall Bridge...", battle_box)
         self.bridge_uninstall_plugin_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.bridge_uninstall_plugin_btn)
         self.bridge_uninstall_plugin_btn.clicked.connect(self._uninstall_bridge_plugin_clicked)
-        plugin_row.addWidget(self.bridge_uninstall_plugin_btn)
+        plugin_row.addWidget(self.bridge_uninstall_plugin_btn, 1)
         battle_layout.addLayout(plugin_row)
 
         layout.addWidget(battle_box)
@@ -1689,21 +1498,22 @@ class MainWindow(QMainWindow):
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         content = QWidget(scroll)
         content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
         self._solver_roster: dict[int, RosterEntry] = {}
         self._solver_roster_path = self.config_path.parent / "roster.yaml"
         self._solver_rows: list[tuple[int, int, str, QWidget, QCheckBox, QSpinBox, _NoWheelComboBox]] = []
 
         self.solver_status_lbl = QLabel("", content)
+        self.solver_status_lbl.setObjectName("MutedHint")
         self.solver_status_lbl.setWordWrap(True)
-        self.solver_status_lbl.setStyleSheet("color: #354759; font-size: 11px;")
         layout.addWidget(self.solver_status_lbl)
 
         if self._solver_db is not None:
@@ -1718,9 +1528,9 @@ class MainWindow(QMainWindow):
             self.solver_status_lbl.setText(f"Offline MasterDB unavailable: {self._solver_db_error}")
 
         # --- My Roster ---
-        roster_box = QGroupBox("My Roster", content)
-        r_layout = QVBoxLayout(roster_box)
+        roster_box, r_layout = make_section_card("My Roster", content)
         filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
         self.solver_search_input = QLineEdit(roster_box)
         self.solver_search_input.setPlaceholderText("Search unit...")
         self.solver_search_input.textChanged.connect(self._filter_solver_roster)
@@ -1733,17 +1543,22 @@ class MainWindow(QMainWindow):
         r_layout.addLayout(filter_row)
 
         helper_row = QHBoxLayout()
+        helper_row.setSpacing(6)
         self.solver_bulk_lv_spin = QSpinBox(roster_box)
         self.solver_bulk_lv_spin.setRange(1, 300)
         self.solver_bulk_lv_spin.setValue(100)
+        self.solver_bulk_lv_spin.setFixedWidth(56)
         self.solver_bulk_lv_btn = QPushButton("Set Owned Level", roster_box)
         self.solver_bulk_lv_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.solver_bulk_lv_btn)
         self.solver_bulk_lv_btn.clicked.connect(self._apply_bulk_owned_level)
         self.solver_save_roster_btn = QPushButton("Save Roster", roster_box)
         self.solver_save_roster_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.solver_save_roster_btn)
         self.solver_save_roster_btn.clicked.connect(self._save_solver_roster)
         self.solver_sync_roster_btn = QPushButton("Sync Roster from Game", roster_box)
         self.solver_sync_roster_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.solver_sync_roster_btn)
         self.solver_sync_roster_btn.clicked.connect(self._sync_roster_from_game)
         helper_row.addWidget(self.solver_bulk_lv_spin)
         helper_row.addWidget(self.solver_bulk_lv_btn)
@@ -1754,6 +1569,8 @@ class MainWindow(QMainWindow):
 
         roster_scroll = QScrollArea(roster_box)
         roster_scroll.setWidgetResizable(True)
+        roster_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        roster_scroll.setFrameShape(QFrame.Shape.NoFrame)
         roster_scroll.setMinimumHeight(170)
         roster_inner = QWidget(roster_scroll)
         roster_inner.setObjectName("ScrollContent")
@@ -1773,19 +1590,26 @@ class MainWindow(QMainWindow):
                 row_w = QWidget(roster_inner)
                 row_l = QHBoxLayout(row_w)
                 row_l.setContentsMargins(2, 1, 2, 1)
+                row_l.setSpacing(4)
                 chk = QCheckBox(disp, row_w)
+                chk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                apply_no_focus(chk)
                 chk.setChecked(entry.owned)
+                lv_lbl = QLabel("Lv", row_w)
+                lv_lbl.setObjectName("MutedHint")
                 lv_spin = QSpinBox(row_w)
                 lv_spin.setRange(1, 300)
                 lv_spin.setValue(entry.level)
+                lv_spin.setFixedWidth(56)
                 rar_cb = _NoWheelComboBox(row_w)
+                rar_cb.setFixedWidth(64)
                 for rname, rval in rarities.items():
                     if int(rval) > 0:
                         rar_cb.addItem(str(rname).upper(), int(rval))
                 ridx = rar_cb.findData(entry.rarity)
                 rar_cb.setCurrentIndex(max(0, ridx))
                 row_l.addWidget(chk, 1)
-                row_l.addWidget(QLabel("Lv", row_w))
+                row_l.addWidget(lv_lbl)
                 row_l.addWidget(lv_spin)
                 row_l.addWidget(rar_cb)
                 roster_list_layout.addWidget(row_w)
@@ -1796,17 +1620,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(roster_box)
 
         # --- Target Stage ---
-        stage_box = QGroupBox("Target Stage", content)
-        s_layout = QVBoxLayout(stage_box)
+        stage_box, s_layout = make_section_card("Target Stage", content)
         s_row = QHBoxLayout()
+        s_row.setSpacing(6)
         self.solver_tower_combo = _NoWheelComboBox(stage_box)
         for attr_id, attr_name in ((0, "All Simulation"), (1, "Aggressive"), (2, "Smart"), (3, "Shy"), (4, "Cute"), (5, "Comical"), (6, "Clever")):
             self.solver_tower_combo.addItem(attr_name, attr_id)
         self.solver_stage_spin = QSpinBox(stage_box)
         self.solver_stage_spin.setRange(1, 500)
         self.solver_stage_spin.setValue(1)
+        self.solver_stage_spin.setFixedWidth(64)
         self.solver_inspect_btn = QPushButton("Inspect Stage", stage_box)
         self.solver_inspect_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.solver_inspect_btn)
         self.solver_inspect_btn.clicked.connect(self._inspect_solver_stage)
         s_row.addWidget(self.solver_tower_combo, 1)
         s_row.addWidget(QLabel("Stage #:", stage_box))
@@ -1815,17 +1641,22 @@ class MainWindow(QMainWindow):
         s_layout.addLayout(s_row)
         self.solver_stage_summary = QLabel("Select a stage and click Inspect Stage.", stage_box)
         self.solver_stage_summary.setWordWrap(True)
+        self.solver_stage_summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         s_layout.addWidget(self.solver_stage_summary)
         layout.addWidget(stage_box)
 
         # --- Solver ---
-        solve_box = QGroupBox("Counter-Team Solver", content)
-        sv_layout = QVBoxLayout(solve_box)
+        solve_box, sv_layout = make_section_card("Counter-Team Solver", content)
         ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(6)
         self.solver_owned_only_check = QCheckBox("Owned Only", solve_box)
+        apply_no_focus(self.solver_owned_only_check)
         self.solver_owned_only_check.setChecked(True)
         self.solver_solve_btn = QPushButton("Solve Best Team", solve_box)
         self.solver_solve_btn.setObjectName("ActionPrimary")
+        apply_no_focus(self.solver_solve_btn)
         self.solver_solve_btn.clicked.connect(self._run_team_solver)
         ctrl_row.addWidget(self.solver_owned_only_check)
         ctrl_row.addStretch(1)
@@ -1835,7 +1666,7 @@ class MainWindow(QMainWindow):
         self.solver_results_container = QWidget(solve_box)
         self.solver_results_layout = QVBoxLayout(self.solver_results_container)
         self.solver_results_layout.setContentsMargins(0, 0, 0, 0)
-        self.solver_results_layout.setSpacing(8)
+        self.solver_results_layout.setSpacing(6)
         self.solver_results_lbl = QLabel("Click Solve Best Team to view recommendations.", self.solver_results_container)
         self.solver_results_lbl.setWordWrap(True)
         self.solver_results_layout.addWidget(self.solver_results_lbl)
@@ -1979,15 +1810,12 @@ class MainWindow(QMainWindow):
                 include_unowned=not self.solver_owned_only_check.isChecked(),
                 top_k=3,
             )
-            while self.solver_results_layout.count():
-                item = self.solver_results_layout.takeAt(0)
-                if item.widget() is not None:
-                    item.widget().deleteLater()
+            _clear_layout(self.solver_results_layout)
 
             for rank, rec in enumerate(recs, start=1):
                 card = QFrame(self.solver_results_container)
                 card.setStyleSheet(
-                    "QFrame { background: rgba(234, 247, 251, 210); border: 1px solid #9fd0e6; border-radius: 8px; }"
+                    "QFrame { background: rgba(234, 247, 251, 210); border: 1px solid #9fd0e6; border-radius: 4px; }"
                 )
                 c_layout = QVBoxLayout(card)
                 c_layout.setContentsMargins(8, 6, 8, 6)
@@ -2010,7 +1838,7 @@ class MainWindow(QMainWindow):
                     pill.setWordWrap(True)
                     pill.setStyleSheet(
                         "background: rgba(255, 255, 255, 210); border: 1px solid #bce0f0; "
-                        "border-radius: 5px; padding: 3px 6px; font-size: 11px; color: #15283a;"
+                        "border-radius: 3px; padding: 3px 6px; color: #15283a;"
                     )
                     grid.addWidget(pill, row_i, col_i)
                 c_layout.addLayout(grid)
@@ -2018,7 +1846,7 @@ class MainWindow(QMainWindow):
                 if rec.warnings:
                     w_lbl = QLabel(f"Warning: {' '.join(rec.warnings)}", card)
                     w_lbl.setWordWrap(True)
-                    w_lbl.setStyleSheet("color: #b45309; font-size: 11px; border: none; background: transparent;")
+                    w_lbl.setStyleSheet("color: #b45309; border: none; background: transparent;")
                     c_layout.addWidget(w_lbl)
 
                 self.solver_results_layout.addWidget(card)
@@ -2036,63 +1864,85 @@ class MainWindow(QMainWindow):
         content = QWidget(scroll)
         content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 4, 8, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        # Area Card
-        area_box = QGroupBox("Area", content)
-        area_layout = QVBoxLayout(area_box)
-        area_layout.addWidget(QLabel("Start Area", area_box))
+        # Row 1: Area & Combat
+        area_box, area_layout = make_section_card("Area", content)
+        area_start_row = QHBoxLayout()
+        area_start_row.setSpacing(6)
+        area_start_row.addWidget(QLabel("Start:", area_box))
         self.start_area_input = QLineEdit(area_box)
-        self.start_area_input.setPlaceholderText("Auto (or enter area number...)")
+        self.start_area_input.setPlaceholderText("Auto")
+        self.start_area_input.setToolTip("Auto (or enter area number...)")
+        self.start_area_input.setFixedWidth(58)
         self.start_area_input.setValidator(QIntValidator(1, 999, self.start_area_input))
-        area_layout.addWidget(self.start_area_input)
+        area_start_row.addWidget(self.start_area_input)
+        area_start_row.addStretch(1)
+        area_layout.addLayout(area_start_row)
 
-        area_layout.addWidget(QLabel("Mode", area_box))
+        area_mode_row = QHBoxLayout()
+        area_mode_row.setSpacing(6)
+        area_mode_row.addWidget(QLabel("Mode:", area_box))
         self.area_mode_current = QRadioButton("Current", area_box)
         self.area_mode_fixed = QRadioButton("Fixed", area_box)
         self.area_mode_progression = QRadioButton("Progression", area_box)
         self.area_mode_group = QButtonGroup(area_box)
-        self.area_mode_group.addButton(self.area_mode_current)
-        self.area_mode_group.addButton(self.area_mode_fixed)
-        self.area_mode_group.addButton(self.area_mode_progression)
-        area_layout.addWidget(self.area_mode_current)
-        area_layout.addWidget(self.area_mode_fixed)
-        area_layout.addWidget(self.area_mode_progression)
+        for rb in (self.area_mode_current, self.area_mode_fixed, self.area_mode_progression):
+            apply_no_focus(rb)
+            self.area_mode_group.addButton(rb)
+            area_mode_row.addWidget(rb)
+        area_mode_row.addStretch(1)
+        area_layout.addLayout(area_mode_row)
         area_layout.addStretch(1)
 
-        # Combat Card
-        combat_box = QGroupBox("Combat", content)
-        combat_layout = QVBoxLayout(combat_box)
+        combat_box, combat_layout = make_section_card("Combat", content)
         self.auto_skip_check = QCheckBox("Auto Skip", combat_box)
+        apply_no_focus(self.auto_skip_check)
         combat_layout.addWidget(self.auto_skip_check)
-        combat_layout.addWidget(QLabel("On Defeat", combat_box))
+
+        defeat_row = QHBoxLayout()
+        defeat_row.setSpacing(6)
+        defeat_row.addWidget(QLabel("On Defeat:", combat_box))
         self.defeat_retry_radio = QRadioButton("Retry", combat_box)
         self.defeat_stop_radio = QRadioButton("Stop", combat_box)
         self.defeat_group = QButtonGroup(combat_box)
-        self.defeat_group.addButton(self.defeat_retry_radio)
-        self.defeat_group.addButton(self.defeat_stop_radio)
-        combat_layout.addWidget(self.defeat_retry_radio)
-        combat_layout.addWidget(self.defeat_stop_radio)
+        for rb in (self.defeat_retry_radio, self.defeat_stop_radio):
+            apply_no_focus(rb)
+            self.defeat_group.addButton(rb)
+            defeat_row.addWidget(rb)
+        defeat_row.addStretch(1)
+        combat_layout.addLayout(defeat_row)
         combat_layout.addStretch(1)
+
         row1 = QHBoxLayout()
-        row1.setSpacing(10)
-        row1.addWidget(area_box, 1)
-        row1.addWidget(combat_box, 1)
+        row1.setSpacing(8)
+        row1.addWidget(area_box, 13)
+        row1.addWidget(combat_box, 10)
         layout.addLayout(row1)
 
-        # Relic Card
-        relic_box = QGroupBox("Relic", content)
-        relic_layout = QVBoxLayout(relic_box)
-        relic_layout.addWidget(QLabel("Priority", relic_box))
+        # Row 2: Relic & Route
+        relic_box, relic_layout = make_section_card("Relic", content)
         self.relic_editor = PriorityListEditor([], relic_box, removable=True)
-        relic_layout.addWidget(self.relic_editor)
+        self.relic_editor.list_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        relic_layout.addWidget(self.relic_editor, 1)
 
         relic_add_row = QHBoxLayout()
-        relic_add_row.setSpacing(6)
+        relic_add_row.setSpacing(4)
         self.relic_search_combo = _NoWheelComboBox(relic_box)
         self.relic_search_combo.setEditable(True)
         self.relic_search_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.relic_search_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.relic_search_combo.setMinimumContentsLength(10)
+        self.relic_search_combo.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
         if self.relic_search_combo.lineEdit() is not None:
             self.relic_search_combo.lineEdit().setPlaceholderText("Search & add relic...")
             self.relic_search_combo.lineEdit().returnPressed.connect(self._add_selected_relic)
@@ -2100,68 +1950,80 @@ class MainWindow(QMainWindow):
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.relic_search_combo.setCompleter(completer)
+
         self.relic_add_btn = QPushButton("+", relic_box)
-        self.relic_add_btn.setObjectName("ActionPrimary")
-        self.relic_add_btn.setFixedWidth(34)
+        self.relic_add_btn.setObjectName("CompactToolBtn")
+        self.relic_add_btn.setFixedSize(24, 24)
+        apply_no_focus(self.relic_add_btn)
         self.relic_add_btn.clicked.connect(self._add_selected_relic)
         relic_add_row.addWidget(self.relic_search_combo, 1)
         relic_add_row.addWidget(self.relic_add_btn)
         relic_layout.addLayout(relic_add_row)
+
         self.relic_auto_fill_btn = QPushButton("Auto-Fill Smart Relic Priority", relic_box)
         self.relic_auto_fill_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.relic_auto_fill_btn)
         self.relic_auto_fill_btn.setToolTip("Rank relics from offline MasterDB by rarity & combat value.")
         self.relic_auto_fill_btn.clicked.connect(self._auto_fill_smart_relics)
         relic_layout.addWidget(self.relic_auto_fill_btn)
         self._populate_relic_picker()
 
-        # Route Card
-        route_box = QGroupBox("Route", content)
-        route_layout = QVBoxLayout(route_box)
-        route_layout.addWidget(QLabel("Priority", route_box))
+        route_box, route_layout = make_section_card("Route", content)
         self.route_editor = PriorityListEditor([], route_box)
-        route_layout.addWidget(self.route_editor)
+        self.route_editor.list_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        route_layout.addWidget(self.route_editor, 1)
         self.route_smart_risk_check = QCheckBox("Smart Risk Routing (avoid lethal fights)", route_box)
+        apply_no_focus(self.route_smart_risk_check)
         self.route_smart_risk_check.setToolTip(
             "Uses live squad HP, KO count, and relics to avoid Risky/lethal battles when injured."
         )
         route_layout.addWidget(self.route_smart_risk_check)
+
         row2 = QHBoxLayout()
-        row2.setSpacing(10)
+        row2.setSpacing(8)
         row2.addWidget(relic_box, 1)
         row2.addWidget(route_box, 1)
         layout.addLayout(row2)
 
-        # Tune Up Card
-        tune_box = QGroupBox("Tune Up", content)
-        tune_layout = QVBoxLayout(tune_box)
-        tune_layout.setSpacing(8)
+        # Row 3: Tune Up
+        tune_box, tune_layout = make_section_card("Tune Up", content)
 
-        # 1. Live Status Header
-        status_grid = QGridLayout()
-        status_grid.setSpacing(4)
+        status_strip = QHBoxLayout()
+        status_strip.setSpacing(4)
+        lv_prefix = QLabel("Lv:", tune_box)
+        lv_prefix.setObjectName("MutedHint")
         self.tuneup_area_lbl = QLabel("-", tune_box)
+        self.tuneup_area_lbl.setObjectName("MonoStat")
+        node_prefix = QLabel("| Node:", tune_box)
+        node_prefix.setObjectName("MutedHint")
         self.tuneup_node_lbl = QLabel("-", tune_box)
+        self.tuneup_node_lbl.setObjectName("MonoStat")
+        runs_prefix = QLabel("| Runs:", tune_box)
+        runs_prefix.setObjectName("MutedHint")
         self.tuneup_runs_lbl = QLabel("0", tune_box)
-        status_grid.addWidget(QLabel("Current Maze Level :", tune_box), 0, 0)
-        status_grid.addWidget(self.tuneup_area_lbl, 0, 1)
-        status_grid.addWidget(QLabel("Current Node :", tune_box), 1, 0)
-        status_grid.addWidget(self.tuneup_node_lbl, 1, 1)
-        status_grid.addWidget(QLabel("Total Run :", tune_box), 2, 0)
-        status_grid.addWidget(self.tuneup_runs_lbl, 2, 1)
-        status_grid.setColumnStretch(1, 1)
-        tune_layout.addLayout(status_grid)
+        self.tuneup_runs_lbl.setObjectName("MonoStat")
 
-        tracker_row = QHBoxLayout()
         self.tuneup_tracker_check = QCheckBox("Use Persistent Tracker", tune_box)
+        apply_no_focus(self.tuneup_tracker_check)
         self.tuneup_reset_tracker_btn = QPushButton("Reset Tracker", tune_box)
         self.tuneup_reset_tracker_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.tuneup_reset_tracker_btn)
         self.tuneup_reset_tracker_btn.clicked.connect(self._reset_tuneup_tracker)
-        tracker_row.addWidget(self.tuneup_tracker_check)
-        tracker_row.addStretch(1)
-        tracker_row.addWidget(self.tuneup_reset_tracker_btn)
-        tune_layout.addLayout(tracker_row)
 
-        # 2. Tabbed Catalogue Matrix (Tabs -> Sub-Tabs -> Items)
+        status_strip.addWidget(lv_prefix)
+        status_strip.addWidget(self.tuneup_area_lbl)
+        status_strip.addWidget(node_prefix)
+        status_strip.addWidget(self.tuneup_node_lbl)
+        status_strip.addWidget(runs_prefix)
+        status_strip.addWidget(self.tuneup_runs_lbl)
+        status_strip.addStretch(1)
+        status_strip.addWidget(self.tuneup_tracker_check)
+        status_strip.addWidget(self.tuneup_reset_tracker_btn)
+        tune_layout.addLayout(status_strip)
+
         self._tuneup_item_modes: dict[tuple[str, str, str], str] = {}
         self._active_tuneup_tab: str = "Daily"
         self._active_tuneup_subtab: str = "Skill Report I"
@@ -2175,36 +2037,34 @@ class MainWindow(QMainWindow):
             t_btn = QPushButton(tab_name, tune_box)
             t_btn.setObjectName("TuneUpTabBtn")
             t_btn.setCheckable(True)
+            apply_no_focus(t_btn)
             t_btn.clicked.connect(lambda _c=False, t=tab_name: self._on_tuneup_tab_selected(t))
             self.tuneup_tab_group.addButton(t_btn)
             self.tuneup_tab_buttons[tab_name] = t_btn
             tab_row.addWidget(t_btn)
         tune_layout.addLayout(tab_row)
 
-        matrix_row = QHBoxLayout()
-        matrix_row.setSpacing(8)
-
         self.tuneup_subtab_col = QWidget(tune_box)
-        self.tuneup_subtab_layout = QVBoxLayout(self.tuneup_subtab_col)
+        self.tuneup_subtab_layout = QHBoxLayout(self.tuneup_subtab_col)
         self.tuneup_subtab_layout.setContentsMargins(0, 0, 0, 0)
-        self.tuneup_subtab_layout.setSpacing(6)
+        self.tuneup_subtab_layout.setSpacing(4)
         self.tuneup_subtab_group = QButtonGroup(self)
         self.tuneup_subtab_group.setExclusive(True)
         self.tuneup_subtab_buttons: dict[str, QPushButton] = {}
-        matrix_row.addWidget(self.tuneup_subtab_col, 0, Qt.AlignmentFlag.AlignTop)
+        tune_layout.addWidget(self.tuneup_subtab_col)
 
         self.tuneup_items_panel = QFrame(tune_box)
+        self.tuneup_items_panel.setFrameShape(QFrame.Shape.NoFrame)
+        self.tuneup_items_panel.setStyleSheet("background: transparent; border: none;")
         self.tuneup_items_layout = QVBoxLayout(self.tuneup_items_panel)
-        self.tuneup_items_layout.setContentsMargins(6, 6, 6, 6)
-        self.tuneup_items_layout.setSpacing(6)
-        matrix_row.addWidget(self.tuneup_items_panel, 1)
+        self.tuneup_items_layout.setContentsMargins(0, 2, 0, 0)
+        self.tuneup_items_layout.setSpacing(4)
+        tune_layout.addWidget(self.tuneup_items_panel)
 
-        tune_layout.addLayout(matrix_row)
         self.tuneup_tab_buttons["Daily"].setChecked(True)
         self._on_tuneup_tab_selected("Daily")
 
         layout.addWidget(tune_box)
-
         layout.addStretch(1)
         scroll.setWidget(content)
         return scroll
@@ -2212,49 +2072,60 @@ class MainWindow(QMainWindow):
     def _build_log_panel(self) -> QFrame:
         panel = QFrame(self)
         panel.setObjectName("LogPanel")
-        panel.setFixedWidth(310)
+        panel.setFixedWidth(LOG_WIDTH)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
-        hdr = QLabel("Log", panel)
+        hdr = QLabel("LOG", panel)
         hdr.setObjectName("LogHeader")
-        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.setFixedHeight(16)
         layout.addWidget(hdr)
 
         self.status_label = QLabel("IDLE | Ready", panel)
         self.status_label.setObjectName("PanelStatus")
         self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Minimum,
+        )
         layout.addWidget(self.status_label)
 
         self.log_output = QPlainTextEdit(panel)
         self.log_output.setObjectName("LogText")
         self.log_output.setReadOnly(True)
         self.log_output.setMaximumBlockCount(2000)
+        self.log_output.viewport().setAutoFillBackground(False)
+        self.log_output.viewport().setStyleSheet("background: transparent;")
         layout.addWidget(self.log_output, 1)
 
         self.dry_run_check = QCheckBox("Dry Run (no clicks)", panel)
+        apply_no_focus(self.dry_run_check)
         layout.addWidget(self.dry_run_check)
 
         self.start_btn = QPushButton("Start", panel)
         self.start_btn.setObjectName("ActionPrimary")
+        apply_no_focus(self.start_btn)
         self.start_btn.clicked.connect(self.start_runner)
         layout.addWidget(self.start_btn)
 
         btn_row1 = QHBoxLayout()
+        btn_row1.setContentsMargins(0, 0, 0, 0)
         btn_row1.setSpacing(6)
         self.pause_btn = QPushButton("Pause (F8)", panel)
         self.pause_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.pause_btn)
         self.pause_btn.setEnabled(False)
         self.pause_btn.clicked.connect(self.toggle_pause)
 
         self.stop_btn = QPushButton("Stop (F9)", panel)
         self.stop_btn.setObjectName("ActionDanger")
+        apply_no_focus(self.stop_btn)
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_runner)
 
-        btn_row1.addWidget(self.pause_btn)
-        btn_row1.addWidget(self.stop_btn)
+        btn_row1.addWidget(self.pause_btn, 1)
+        btn_row1.addWidget(self.stop_btn, 1)
         layout.addLayout(btn_row1)
 
         return panel
@@ -2370,11 +2241,12 @@ class MainWindow(QMainWindow):
 
     def _on_tuneup_tab_selected(self, tab_name: str) -> None:
         self._active_tuneup_tab = tab_name
-        while self.tuneup_subtab_layout.count():
-            item = self.tuneup_subtab_layout.takeAt(0)
-            if item.widget() is not None:
-                self.tuneup_subtab_group.removeButton(item.widget())  # type: ignore[arg-type]
-                item.widget().deleteLater()
+
+        def _detach_subtab_btn(widget: QWidget) -> None:
+            if isinstance(widget, QPushButton):
+                self.tuneup_subtab_group.removeButton(widget)
+
+        _clear_layout(self.tuneup_subtab_layout, before_detach=_detach_subtab_btn)
         self.tuneup_subtab_buttons.clear()
 
         subtabs = _SUBTABS_BY_TAB.get(tab_name, ())
@@ -2385,9 +2257,9 @@ class MainWindow(QMainWindow):
             self.tuneup_subtab_col.setVisible(True)
             for idx, sub in enumerate(subtabs):
                 s_btn = QPushButton(sub, self.tuneup_subtab_col)
-                s_btn.setObjectName("NavButton")
+                s_btn.setObjectName("TuneUpSubTabBtn")
                 s_btn.setCheckable(True)
-                s_btn.setMinimumWidth(115)
+                apply_no_focus(s_btn)
                 s_btn.clicked.connect(lambda _c=False, s=sub: self._on_tuneup_subtab_selected(s))
                 self.tuneup_subtab_group.addButton(s_btn)
                 self.tuneup_subtab_buttons[sub] = s_btn
@@ -2395,6 +2267,7 @@ class MainWindow(QMainWindow):
                 if idx == 0:
                     s_btn.setChecked(True)
                     self._active_tuneup_subtab = sub
+            self.tuneup_subtab_layout.addStretch(1)
         self._refresh_tuneup_items()
 
     def _on_tuneup_subtab_selected(self, sub_name: str) -> None:
@@ -2402,15 +2275,7 @@ class MainWindow(QMainWindow):
         self._refresh_tuneup_items()
 
     def _refresh_tuneup_items(self) -> None:
-        while self.tuneup_items_layout.count():
-            item = self.tuneup_items_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-            elif item.layout() is not None:
-                while item.layout().count():
-                    child = item.layout().takeAt(0)
-                    if child.widget() is not None:
-                        child.widget().deleteLater()
+        _clear_layout(self.tuneup_items_layout)
 
         tab = self._active_tuneup_tab
         sub = self._active_tuneup_subtab
@@ -2431,12 +2296,15 @@ class MainWindow(QMainWindow):
                         badge = " [LvMAX]"
                     elif prog.current_lv is not None and prog.max_lv is not None:
                         badge = f" [Lv{prog.current_lv}/{prog.max_lv}]"
-            lbl = QLabel(f"{name}{badge}", self.tuneup_items_panel)
+            label_text = f"{name}{badge}"
+            lbl = QLabel(label_text, self.tuneup_items_panel)
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lbl.setToolTip(label_text)
             combo = _NoWheelComboBox(self.tuneup_items_panel)
             combo.addItems(["Single", "Multiple", "Max", "Skip"])
             current_mode = self._tuneup_item_modes.get((tab, sub, name), "Max")
             combo.setCurrentText(current_mode)
-            combo.setFixedWidth(100)
+            combo.setFixedWidth(92)
             combo.currentTextChanged.connect(
                 lambda val, k=(tab, sub, name): self._tuneup_item_modes.__setitem__(k, val)
             )
