@@ -119,6 +119,18 @@ _TAB_WORKER_MODES: dict[str, str] = {
     "Exercises": "exercises",
 }
 
+_RELIC_ROUTE_CARD_HEIGHT = 234
+
+_SIM_TOWER_LABELS: dict[str, str] = {
+    "all_attributes": "All",
+    "aggressive": "Aggressive",
+    "smart": "Smart",
+    "shy": "Shy",
+    "cute": "Cute",
+    "comical": "Comical",
+    "clever": "Clever",
+}
+
 _EXERCISE_DIFFICULTY_LABELS: dict[str, str] = {
     "highest": "Highest Available",
     "normal": "Normal",
@@ -908,9 +920,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_setting_page())
         layout.addWidget(self.stack)
 
-        maze_idx = _NAV_TABS.index("Maze Dive")
-        self.nav_buttons["Maze Dive"].setChecked(True)
-        self.stack.setCurrentIndex(maze_idx)
+        main_idx = _NAV_TABS.index("Main")
+        self.nav_buttons["Main"].setChecked(True)
+        self.stack.setCurrentIndex(main_idx)
         return panel
 
     def _build_main_page(self) -> QScrollArea:
@@ -1037,8 +1049,12 @@ class MainWindow(QMainWindow):
         if not isinstance(state, dict):
             return "MemoryDB /state unavailable (ensure game + bridge plugin are running)."
 
-        def _fmt(val: object, default: str = "?") -> str:
+        def _fmt(val: object, default: str = "-") -> str:
             return default if val is None else str(val)
+
+        def _tower_label(key: object) -> str:
+            ks = str(key)
+            return _SIM_TOWER_LABELS.get(ks) or ks.replace("_", " ").title()
 
         lines: list[str] = []
         if state.get("memory_db_ready") is False:
@@ -1047,49 +1063,67 @@ class MainWindow(QMainWindow):
         extra = state.get("extracurricular")
         if isinstance(extra, dict):
             lines.append(
-                "Extracurricular: "
-                f"done={_fmt(extra.get('done_count'))}, "
-                f"doing={_fmt(extra.get('doing_count'))}, "
-                f"unset={_fmt(extra.get('unset_count'))}"
+                "Extracurricular\n"
+                f"  Done {_fmt(extra.get('done_count'))} · "
+                f"Doing {_fmt(extra.get('doing_count'))} · "
+                f"Open {_fmt(extra.get('unset_count'))}"
             )
         else:
-            lines.append("Extracurricular: unavailable")
+            lines.append("Extracurricular\n  Unavailable")
 
         mining = state.get("mining")
         if isinstance(mining, dict):
             lines.append(
-                f"Idle Mining: Lv.{_fmt(mining.get('current_level'))} | "
-                f"Points: {_fmt(mining.get('point'))}"
+                "Idle Mining\n"
+                f"  Lv.{_fmt(mining.get('current_level'))} · "
+                f"Points {_fmt(mining.get('point'))}"
             )
         else:
-            lines.append("Idle Mining: unavailable")
+            lines.append("Idle Mining\n  Unavailable")
+
+        def _append_sim_parts(parts: list[str]) -> None:
+            if not parts:
+                lines.append("Simulation\n  Ready")
+                return
+            lines.append("Simulation")
+            for idx in range(0, len(parts), 3):
+                lines.append("  " + " · ".join(parts[idx : idx + 3]))
 
         sim = state.get("simulation")
         if isinstance(sim, dict):
             towers = sim.get("towers")
-            if isinstance(towers, dict) and towers:
-                parts = []
-                for tname, tinfo in towers.items():
-                    if isinstance(tinfo, dict):
-                        parts.append(f"{tname}:{_fmt(tinfo.get('attempts_left'))}")
-                lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
-            elif isinstance(sim.get("attempts_left"), dict):
-                parts = [f"{k}:{_fmt(v)}" for k, v in sim["attempts_left"].items()]
-                lines.append("Simulation: " + (", ".join(parts) if parts else "ready"))
+            attempts_left = sim.get("attempts_left")
+            if isinstance(towers, dict):
+                _append_sim_parts(
+                    [
+                        f"{_tower_label(tname)} {_fmt(tinfo.get('attempts_left'))}"
+                        for tname, tinfo in towers.items()
+                        if isinstance(tinfo, dict)
+                    ]
+                )
+            elif isinstance(attempts_left, dict):
+                _append_sim_parts(
+                    [f"{_tower_label(k)} {_fmt(v)}" for k, v in attempts_left.items()]
+                )
             else:
-                lines.append("Simulation: connected")
+                lines.append("Simulation\n  Connected")
         else:
-            lines.append("Simulation: unavailable")
+            lines.append("Simulation\n  Unavailable")
 
         ex = state.get("exercises")
         if isinstance(ex, dict):
             att = _fmt(ex.get("attempts_left"))
             limit = _fmt(ex.get("daily_try_limit"))
             best = ex.get("best_damage")
-            best_str = "-" if best is None else str(best)
-            lines.append(f"Exercises: attempts={att}/{limit} | Best Damage: {best_str}")
+            if best is None:
+                best_str = "-"
+            elif isinstance(best, int) and not isinstance(best, bool):
+                best_str = f"{best:,}"
+            else:
+                best_str = str(best)
+            lines.append(f"Exercises\n  Attempts {att}/{limit} · Best {best_str}")
         else:
-            lines.append("Exercises: unavailable")
+            lines.append("Exercises\n  Unavailable")
 
         return "\n".join(lines)
 
@@ -1923,6 +1957,7 @@ class MainWindow(QMainWindow):
 
         # Row 2: Relic & Route
         relic_box, relic_layout = make_section_card("Relic", content)
+        relic_box.setFixedHeight(_RELIC_ROUTE_CARD_HEIGHT)
         self.relic_editor = PriorityListEditor([], relic_box, removable=True)
         self.relic_editor.list_widget.setSizePolicy(
             QSizePolicy.Policy.Ignored,
@@ -1969,6 +2004,7 @@ class MainWindow(QMainWindow):
         self._populate_relic_picker()
 
         route_box, route_layout = make_section_card("Route", content)
+        route_box.setFixedHeight(_RELIC_ROUTE_CARD_HEIGHT)
         self.route_editor = PriorityListEditor([], route_box)
         self.route_editor.list_widget.setSizePolicy(
             QSizePolicy.Policy.Ignored,

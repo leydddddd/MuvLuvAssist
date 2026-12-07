@@ -83,7 +83,8 @@ def test_main_window_navigation_and_config_editing(tmp_path: Path):
 
     win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
     try:
-        assert win.nav_buttons["Maze Dive"].isChecked()
+        assert win.nav_buttons["Main"].isChecked()
+        assert win.start_btn.text() == "Start Daily Routine"
         assert "Daily" in win.tuneup_tab_buttons
         assert bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
         if (Path(__file__).resolve().parents[1] / "mascot.png").is_file():
@@ -496,10 +497,11 @@ def test_main_tab_daily_extracurricular_round_trip_and_status(tmp_path: Path, mo
             time.sleep(0.01)
         app.processEvents()
         txt = win.main_status_lbl.text()
-        assert "done=2" in txt
-        assert "Lv.14" in txt and "820" in txt
-        assert "1/2" in txt and "99000" in txt
-        assert "aggressive" in txt.lower()
+        assert "None" not in txt
+        assert "Extracurricular\n  Done 2 · Doing 1 · Open 0" in txt
+        assert "Idle Mining\n  Lv.14 · Points 820" in txt
+        assert "Simulation\n  Aggressive 2 · All -" in txt
+        assert "Exercises\n  Attempts 1/2 · Best 99,000" in txt
 
         # Safe fallback when bridge get_state raises or returns None
         class FailingBridge:
@@ -651,6 +653,11 @@ def test_maze_worker_mode_dispatch_and_version(tmp_path: Path, monkeypatch):
 
 
 def test_format_main_status_handles_none_and_memory_db_not_ready():
+    assert (
+        MainWindow._format_main_status(None)
+        == "MemoryDB /state unavailable (ensure game + bridge plugin are running)."
+    )
+
     txt = MainWindow._format_main_status(
         {
             "ok": True,
@@ -661,13 +668,45 @@ def test_format_main_status_handles_none_and_memory_db_not_ready():
             "exercises": {"attempts_left": None, "daily_try_limit": None, "best_damage": None},
         }
     )
-    assert "MemoryDB not ready" in txt
+    assert "MemoryDB not ready (waiting for game initialization)." in txt
     assert "None" not in txt
-    assert "done=?, doing=?, unset=?" in txt
-    assert "Lv.?" in txt
-    assert "Points: ?" in txt
-    assert "aggressive:?" in txt
-    assert "attempts=?/?" in txt
+    assert "Extracurricular\n  Done - · Doing - · Open -" in txt
+    assert "Idle Mining\n  Lv.- · Points -" in txt
+    assert "Simulation\n  Aggressive -" in txt
+    assert "Exercises\n  Attempts -/- · Best -" in txt
+
+    # Multi-line chunking (>3 towers) and fallbacks
+    chunked_txt = MainWindow._format_main_status(
+        {
+            "extracurricular": None,
+            "mining": None,
+            "simulation": {
+                "towers": {
+                    "all_attributes": {"attempts_left": None},
+                    "aggressive": {"attempts_left": 0},
+                    "smart": {"attempts_left": 10},
+                    "shy": {"attempts_left": 10},
+                    "cute_custom": {"attempts_left": 5},
+                }
+            },
+            "exercises": {"attempts_left": 2, "daily_try_limit": 5, "best_damage": 291210},
+        }
+    )
+    assert "Extracurricular\n  Unavailable" in chunked_txt
+    assert "Idle Mining\n  Unavailable" in chunked_txt
+    assert (
+        "Simulation\n"
+        "  All - · Aggressive 0 · Smart 10\n"
+        "  Shy 10 · Cute Custom 5"
+    ) in chunked_txt
+    assert "Exercises\n  Attempts 2/5 · Best 291,210" in chunked_txt
+
+    ready_txt = MainWindow._format_main_status({"simulation": {"towers": {}}})
+    assert "Simulation\n  Ready" in ready_txt
+    connected_txt = MainWindow._format_main_status({"simulation": {}})
+    assert "Simulation\n  Connected" in connected_txt
+    unavail_txt = MainWindow._format_main_status({"simulation": "bad"})
+    assert "Simulation\n  Unavailable" in unavail_txt
 
 
 def test_bridge_time_scale_spin_accepts_up_to_10x_and_clamps_out_of_range(tmp_path: Path):
@@ -1014,6 +1053,7 @@ def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path
     win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
     try:
         win.show()
+        win.nav_buttons["Maze Dive"].click()
         app.processEvents()
 
         scroll = win.stack.currentWidget()
@@ -1021,6 +1061,19 @@ def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path
         content = scroll.widget()
         assert content is not None
         assert content.findChildren(QGroupBox) == []
+
+        area_box = win.start_area_input.parentWidget()
+        combat_box = win.auto_skip_check.parentWidget()
+        relic_box = win.relic_editor.parentWidget()
+        route_box = win.route_editor.parentWidget()
+        assert area_box is not None and combat_box is not None
+        assert relic_box is not None and route_box is not None
+        baseline_area_y = area_box.y()
+        baseline_combat_y = combat_box.y()
+        baseline_relic_y = relic_box.y()
+        baseline_route_y = route_box.y()
+        assert relic_box.height() == 234
+        assert route_box.height() == 234
 
         # Uniform Relic & Route sizing: Route expands without max-height cap
         assert win.route_editor.list_widget.maximumHeight() > 1000
@@ -1084,6 +1137,12 @@ def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path
         for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
             win.tuneup_tab_buttons[tab_name].click()
             app.processEvents()
+            assert relic_box.height() == 234
+            assert route_box.height() == 234
+            assert relic_box.y() == baseline_relic_y
+            assert route_box.y() == baseline_route_y
+            assert area_box.y() == baseline_area_y
+            assert combat_box.y() == baseline_combat_y
             assert content.sizeHint().width() <= scroll.viewport().width()
     finally:
         win.close()
