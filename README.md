@@ -9,38 +9,27 @@
     <img alt="Python" src="https://img.shields.io/badge/Python-3.14%2B-3776AB?style=flat-square&logo=python&logoColor=white">
     <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square">
 </div>
-
-<br>
-
-A lightweight Windows desktop companion and automation assistant for **Muv-Luv Girls Garden X**. Built with a clean frosted-glass interface, it takes care of repetitive daily chores, Maze Dives, Battle Simulations, Exercises, and post-run Tune-up spending while staying out of your way.
-
 </div>
 
 ---
 
-## What It Can Do
-
-### Automated Game Modes
+### Features
 - **One-Click Daily Routine**: Runs your enabled daily tasks in order — Extracurricular tasks, Idle Mining collection, Battle Simulation, Exercises, and Maze Dive — and stops cleanly whenever you press the stop hotkey.
 - **Maze Dive**: Handles starting areas (farm current area, lock to a target area, or push progression), auto-skips battles, chooses optimal map paths with low-HP rest safety, picks preferred relics, shops for discounts while keeping an ore reserve, recruits support units, and retries or stops on defeat.
 - **Post-Run Tune-up Spender**: Automatically spends earned Ore across Daily, Type Gear, Mining, and Artifacts tabs according to your priority list, handles daily limits and maxed-out upgrades, and remembers progress between runs.
 - **Battle Simulation & Exercises**: Clears daily attribute towers and Tactical Exercises with configurable auto-formation, memory equipping, attempt tracking, and defeat retries.
 - **Extracurricular & Idle Mining**: Collects finished Volunteer tasks, dispatches new ones, and claims Idle Mining rewards — with built-in safeguards so it never spends your Gems unless you explicitly allow it.
-- **Automatic Start-to-Play**: Dismisses title screens, connection prompts, and promo popups automatically to reach your chosen mode.
+- **Custom Game Speed (`1.0x` – `10.0x`)**: Speed up menus and battle replays (`2x–4x` is recommended for smooth playback; `5x–10x` is available as an experimental option).
 
 ### Offline Team Builder & Stage Guide
 - **Smart Team Recommendations**: Reads the game's local data cache offline to inspect enemy squads, attributes, and targeting patterns, then recommends balanced 6-unit formations tailored to your owned roster and team-synergy bonuses.
 - **Instant Roster Sync**: Sync your owned units, levels, and rarities directly from the running game in one click (no manual typing required).
 
-### Optional Direct Bridge (True Background Mode)
-For players who want the smoothest experience, Muv-LuvAssist includes an optional one-click game plugin:
-- **Hands-Free Background Play**: Clicks menus and buttons directly inside the game without stealing window focus or moving your mouse cursor.
-- **Custom Game Speed (`1.0x` – `10.0x`)**: Speed up menus and battle replays (`2x–4x` is recommended for smooth playback; `5x–10x` is available as an experimental option).
-- **Skip & Quality-of-Life Controls**: Streamlines battle skipping and includes an optional toggle for the game's built-in overlay tools.
-- **Safe & Easy Setup**: Install, update, or completely remove the plugin directly from the app's Settings page with one click.
+---
 
-### Built-In Safety
-- Runs completely locally on your PC, pauses anytime with **`F8`**, stops cleanly with **`F9`**, and automatically detects stalls or stuck screens with helpful logs.
+## Screenshots
+
+<img width="1475" height="850" alt="image" src="https://github.com/user-attachments/assets/d56d1eac-1dbd-4039-bd31-72dc8102176c" />
 
 ---
 
@@ -79,12 +68,12 @@ muvluv-assist-ui
 
 ## Milestones & Roadmap
 
-- [x] **Milestone 1 — Full Live Account Sync**: Expand one-click game sync beyond unit levels to automatically read skills, memories, modules, actuators, mining timers, volunteers, and active missions.
-- [x] **Milestone 2 — Smart Maze Relic & Tune-Up Advisor**: Score relic choices and tune-up upgrades automatically using offline game data to boost Maze Dive clear rates.
-- [ ] **Milestone 3 — Team Builder for Every Mode**: Expand the 6-unit team solver from Battle Simulation to cover Main Quests, Maze Bosses, Exercises, and Circle Battles.
-- [ ] **Milestone 4 — Resource & Upgrade Planner**: Add an offline calculator to compute exact upgrade material costs and highlight the best stages to farm for your roster.
-- [ ] **Milestone 5 — Expanded One-Click Daily Routine**: Add automatic Login Bonus collection, Mission claiming, and Daily Spot interactions into the Daily Routine runner.
-- [ ] **Milestone 6 — Post-Battle Performance Breakdown**: Display per-unit damage, healing, buff/debuff, and turn summaries after battles to help fine-tune your formations.
+- [x] **Full Live Account Sync**
+- [x] **Smart Maze Relic & Tune-Up Advisor**
+- [ ] **Team Builder for Every Mode**
+- [ ] **Resource & Upgrade Planner**
+- [ ] **Expanded One-Click Daily Routine**
+- [ ] **Post-Battle Performance Breakdown**
 
 ---
 
