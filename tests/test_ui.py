@@ -1079,3 +1079,97 @@ def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path
         win.close()
 
 
+def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QGroupBox, QScrollArea
+    from muvluv_assist.data.master_db import MasterDB
+
+    app = _qt_app()
+    fake_db = MasterDB(
+        tables={
+            "CharacterBaseMaster": [
+                {"Id": 1, "Name": "Meiya Mitsurugi (Long Variant Suit Name)"},
+            ],
+            "CharacterMaster": [
+                {
+                    "Id": 101,
+                    "CharacterBaseMasterId": 1,
+                    "Name": "Takemikazuchi Type-00R",
+                    "Attribute": 1,
+                },
+            ],
+        },
+        enums={},
+    )
+    monkeypatch.setattr("muvluv_assist.data.master_db.load_master_db", lambda **_kwargs: fake_db)
+
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        assert win.findChildren(QGroupBox) == []
+
+        for tab_name in ("Main", "Maze Dive", "Simulation", "Exercises", "Team Solver", "Setting"):
+            win.nav_buttons[tab_name].click()
+            app.processEvents()
+            page = win.stack.currentWidget()
+            assert isinstance(page, QScrollArea), f"{tab_name} should be a QScrollArea"
+            content = page.widget()
+            assert content is not None
+            assert content.sizeHint().width() <= page.viewport().width(), (
+                f"{tab_name} overflowed: content={content.sizeHint().width()} > viewport={page.viewport().width()}"
+            )
+            if tab_name == "Team Solver":
+                inner_scroll = page.findChild(QScrollArea)
+                assert inner_scroll is not None
+                assert inner_scroll.widget() is not None
+                assert inner_scroll.widget().sizeHint().width() <= inner_scroll.viewport().width(), (
+                    f"Team Solver roster overflowed: content={inner_scroll.widget().sizeHint().width()} "
+                    f"> viewport={inner_scroll.viewport().width()}"
+                )
+
+        # Clickable controls across migrated pages have NoFocus
+        for ctrl in (
+            win.extra_collect_all_check,
+            win.extra_do_all_check,
+            win.extra_idle_collect_check,
+            win.daily_run_extracurricular,
+            win.daily_run_idle,
+            win.daily_run_sim,
+            win.daily_run_exercises,
+            win.daily_run_maze,
+            win.refresh_main_status_btn,
+            win.rdp_launch_btn,
+            win.ex_auto_skip_check,
+            win.ex_stop_zero_attempts_check,
+            win.ex_equip_memory_check,
+            win.sim_auto_run_check,
+            win.sim_auto_skip_check,
+            win.sim_stop_zero_attempts_check,
+            win.sim_equip_memory_check,
+            win.setting_save_btn,
+            win.setting_load_btn,
+            win.setting_reset_btn,
+            win.bridge_bypass_skip_check,
+            win.bridge_toggle_noa_btn,
+            win.bridge_install_plugin_btn,
+            win.bridge_uninstall_plugin_btn,
+            win.solver_bulk_lv_btn,
+            win.solver_save_roster_btn,
+            win.solver_sync_roster_btn,
+            win.solver_inspect_btn,
+            win.solver_owned_only_check,
+            win.solver_solve_btn,
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert len(win._solver_rows) == 1
+        assert win._solver_rows[0][4].focusPolicy() == Qt.FocusPolicy.NoFocus
+    finally:
+        win.close()
+
+
+
