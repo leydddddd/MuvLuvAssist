@@ -237,6 +237,7 @@ def test_main_tab_local_rdp_button_launches_elevated_script(tmp_path: Path, monk
     try:
         win.nav_buttons["Main"].click()
         app.processEvents()
+        assert win.rdp_launch_btn.text() == "Setup && Launch Local RDP"
         assert win.rdp_host_input.text() == "127.0.0.1"
         win.rdp_host_input.setText("192.168.50.10")
         win.rdp_launch_btn.click()
@@ -990,7 +991,7 @@ def test_shell_geometry_header_focus_mascot_and_priority_editor_polish(tmp_path:
 
 def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path: Path):
     from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QScrollArea, QSizePolicy
+    from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QPushButton, QScrollArea, QSizePolicy
     from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 
     app = _qt_app()
@@ -1058,10 +1059,19 @@ def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path
 
         # Switching to Mining with [Lv12/20] badge hides subtabs and prevents horizontal overflow
         win.tuneup_tab_buttons["Mining"].click()
+        immediate_labels = [lbl.text() for lbl in win.tuneup_items_panel.findChildren(QLabel)]
+        assert "Aggressive Skill Report I" not in immediate_labels
+        assert len(immediate_labels) == 3
+        assert all(text.startswith("Mining Rate") for text in immediate_labels)
+        assert win.tuneup_subtab_col.findChildren(QPushButton) == []
+
         app.processEvents()
         assert win.tuneup_subtab_col.isHidden()
 
         item_labels = win.tuneup_items_panel.findChildren(QLabel)
+        assert "Aggressive Skill Report I" not in [lbl.text() for lbl in item_labels]
+        assert len(item_labels) == 3
+        assert all(lbl.text().startswith("Mining Rate") for lbl in item_labels)
         assert any(
             "Mining Rate (Technical Report) [Lv12/20]" in lbl.text()
             for lbl in item_labels

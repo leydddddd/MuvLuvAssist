@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -306,6 +307,29 @@ def _infer_sub_tab(tab: str, item: str, explicit_sub_tab: str | None = None) -> 
     if tab == "Mining":
         return None
     return _DEFAULT_SUBTAB_BY_ITEM.get(item)
+
+
+def _clear_layout(
+    layout: QLayout,
+    *,
+    before_detach: Callable[[QWidget], None] | None = None,
+) -> None:
+    """Immediately detach and schedule deletion for all widgets and nested layouts."""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        widget = item.widget()
+        if widget is not None:
+            if before_detach is not None:
+                before_detach(widget)
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        else:
+            child_layout = item.layout()
+            if child_layout is not None:
+                _clear_layout(child_layout, before_detach=before_detach)
 
 
 class PriorityListEditor(QWidget):
@@ -985,7 +1009,7 @@ class MainWindow(QMainWindow):
         host_row.addWidget(self.rdp_host_input, 1)
         rdp_layout.addLayout(host_row)
 
-        self.rdp_launch_btn = QPushButton("Setup & Launch Local RDP", rdp_box)
+        self.rdp_launch_btn = QPushButton("Setup && Launch Local RDP", rdp_box)
         self.rdp_launch_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.rdp_launch_btn)
         self.rdp_launch_btn.clicked.connect(self.launch_local_rdp)
@@ -1786,10 +1810,7 @@ class MainWindow(QMainWindow):
                 include_unowned=not self.solver_owned_only_check.isChecked(),
                 top_k=3,
             )
-            while self.solver_results_layout.count():
-                item = self.solver_results_layout.takeAt(0)
-                if item.widget() is not None:
-                    item.widget().deleteLater()
+            _clear_layout(self.solver_results_layout)
 
             for rank, rec in enumerate(recs, start=1):
                 card = QFrame(self.solver_results_container)
@@ -2220,11 +2241,12 @@ class MainWindow(QMainWindow):
 
     def _on_tuneup_tab_selected(self, tab_name: str) -> None:
         self._active_tuneup_tab = tab_name
-        while self.tuneup_subtab_layout.count():
-            item = self.tuneup_subtab_layout.takeAt(0)
-            if item is not None and item.widget() is not None:
-                self.tuneup_subtab_group.removeButton(item.widget())  # type: ignore[arg-type]
-                item.widget().deleteLater()
+
+        def _detach_subtab_btn(widget: QWidget) -> None:
+            if isinstance(widget, QPushButton):
+                self.tuneup_subtab_group.removeButton(widget)
+
+        _clear_layout(self.tuneup_subtab_layout, before_detach=_detach_subtab_btn)
         self.tuneup_subtab_buttons.clear()
 
         subtabs = _SUBTABS_BY_TAB.get(tab_name, ())
@@ -2253,15 +2275,7 @@ class MainWindow(QMainWindow):
         self._refresh_tuneup_items()
 
     def _refresh_tuneup_items(self) -> None:
-        while self.tuneup_items_layout.count():
-            item = self.tuneup_items_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-            elif item.layout() is not None:
-                while item.layout().count():
-                    child = item.layout().takeAt(0)
-                    if child.widget() is not None:
-                        child.widget().deleteLater()
+        _clear_layout(self.tuneup_items_layout)
 
         tab = self._active_tuneup_tab
         sub = self._active_tuneup_subtab
