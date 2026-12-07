@@ -81,6 +81,7 @@ from muvluv_assist.ui.theme import (
     build_app_qss,
     make_hairline,
     make_mascot_pixmap,
+    make_section_card,
 )
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import (
@@ -1779,63 +1780,85 @@ class MainWindow(QMainWindow):
         content = QWidget(scroll)
         content.setObjectName("ScrollContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 4, 8, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
 
-        # Area Card
-        area_box = QGroupBox("Area", content)
-        area_layout = QVBoxLayout(area_box)
-        area_layout.addWidget(QLabel("Start Area", area_box))
+        # Row 1: Area & Combat
+        area_box, area_layout = make_section_card("Area", content)
+        area_start_row = QHBoxLayout()
+        area_start_row.setSpacing(6)
+        area_start_row.addWidget(QLabel("Start:", area_box))
         self.start_area_input = QLineEdit(area_box)
-        self.start_area_input.setPlaceholderText("Auto (or enter area number...)")
+        self.start_area_input.setPlaceholderText("Auto")
+        self.start_area_input.setToolTip("Auto (or enter area number...)")
+        self.start_area_input.setFixedWidth(58)
         self.start_area_input.setValidator(QIntValidator(1, 999, self.start_area_input))
-        area_layout.addWidget(self.start_area_input)
+        area_start_row.addWidget(self.start_area_input)
+        area_start_row.addStretch(1)
+        area_layout.addLayout(area_start_row)
 
-        area_layout.addWidget(QLabel("Mode", area_box))
+        area_mode_row = QHBoxLayout()
+        area_mode_row.setSpacing(6)
+        area_mode_row.addWidget(QLabel("Mode:", area_box))
         self.area_mode_current = QRadioButton("Current", area_box)
         self.area_mode_fixed = QRadioButton("Fixed", area_box)
         self.area_mode_progression = QRadioButton("Progression", area_box)
         self.area_mode_group = QButtonGroup(area_box)
-        self.area_mode_group.addButton(self.area_mode_current)
-        self.area_mode_group.addButton(self.area_mode_fixed)
-        self.area_mode_group.addButton(self.area_mode_progression)
-        area_layout.addWidget(self.area_mode_current)
-        area_layout.addWidget(self.area_mode_fixed)
-        area_layout.addWidget(self.area_mode_progression)
+        for rb in (self.area_mode_current, self.area_mode_fixed, self.area_mode_progression):
+            apply_no_focus(rb)
+            self.area_mode_group.addButton(rb)
+            area_mode_row.addWidget(rb)
+        area_mode_row.addStretch(1)
+        area_layout.addLayout(area_mode_row)
         area_layout.addStretch(1)
 
-        # Combat Card
-        combat_box = QGroupBox("Combat", content)
-        combat_layout = QVBoxLayout(combat_box)
+        combat_box, combat_layout = make_section_card("Combat", content)
         self.auto_skip_check = QCheckBox("Auto Skip", combat_box)
+        apply_no_focus(self.auto_skip_check)
         combat_layout.addWidget(self.auto_skip_check)
-        combat_layout.addWidget(QLabel("On Defeat", combat_box))
+
+        defeat_row = QHBoxLayout()
+        defeat_row.setSpacing(6)
+        defeat_row.addWidget(QLabel("On Defeat:", combat_box))
         self.defeat_retry_radio = QRadioButton("Retry", combat_box)
         self.defeat_stop_radio = QRadioButton("Stop", combat_box)
         self.defeat_group = QButtonGroup(combat_box)
-        self.defeat_group.addButton(self.defeat_retry_radio)
-        self.defeat_group.addButton(self.defeat_stop_radio)
-        combat_layout.addWidget(self.defeat_retry_radio)
-        combat_layout.addWidget(self.defeat_stop_radio)
+        for rb in (self.defeat_retry_radio, self.defeat_stop_radio):
+            apply_no_focus(rb)
+            self.defeat_group.addButton(rb)
+            defeat_row.addWidget(rb)
+        defeat_row.addStretch(1)
+        combat_layout.addLayout(defeat_row)
         combat_layout.addStretch(1)
+
         row1 = QHBoxLayout()
-        row1.setSpacing(10)
-        row1.addWidget(area_box, 1)
-        row1.addWidget(combat_box, 1)
+        row1.setSpacing(8)
+        row1.addWidget(area_box, 13)
+        row1.addWidget(combat_box, 10)
         layout.addLayout(row1)
 
-        # Relic Card
-        relic_box = QGroupBox("Relic", content)
-        relic_layout = QVBoxLayout(relic_box)
-        relic_layout.addWidget(QLabel("Priority", relic_box))
+        # Row 2: Relic & Route
+        relic_box, relic_layout = make_section_card("Relic", content)
         self.relic_editor = PriorityListEditor([], relic_box, removable=True)
-        relic_layout.addWidget(self.relic_editor)
+        self.relic_editor.list_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        relic_layout.addWidget(self.relic_editor, 1)
 
         relic_add_row = QHBoxLayout()
-        relic_add_row.setSpacing(6)
+        relic_add_row.setSpacing(4)
         self.relic_search_combo = _NoWheelComboBox(relic_box)
         self.relic_search_combo.setEditable(True)
         self.relic_search_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.relic_search_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.relic_search_combo.setMinimumContentsLength(10)
+        self.relic_search_combo.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
         if self.relic_search_combo.lineEdit() is not None:
             self.relic_search_combo.lineEdit().setPlaceholderText("Search & add relic...")
             self.relic_search_combo.lineEdit().returnPressed.connect(self._add_selected_relic)
@@ -1843,68 +1866,80 @@ class MainWindow(QMainWindow):
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.relic_search_combo.setCompleter(completer)
+
         self.relic_add_btn = QPushButton("+", relic_box)
-        self.relic_add_btn.setObjectName("ActionPrimary")
-        self.relic_add_btn.setFixedWidth(34)
+        self.relic_add_btn.setObjectName("CompactToolBtn")
+        self.relic_add_btn.setFixedSize(24, 24)
+        apply_no_focus(self.relic_add_btn)
         self.relic_add_btn.clicked.connect(self._add_selected_relic)
         relic_add_row.addWidget(self.relic_search_combo, 1)
         relic_add_row.addWidget(self.relic_add_btn)
         relic_layout.addLayout(relic_add_row)
+
         self.relic_auto_fill_btn = QPushButton("Auto-Fill Smart Relic Priority", relic_box)
         self.relic_auto_fill_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.relic_auto_fill_btn)
         self.relic_auto_fill_btn.setToolTip("Rank relics from offline MasterDB by rarity & combat value.")
         self.relic_auto_fill_btn.clicked.connect(self._auto_fill_smart_relics)
         relic_layout.addWidget(self.relic_auto_fill_btn)
         self._populate_relic_picker()
 
-        # Route Card
-        route_box = QGroupBox("Route", content)
-        route_layout = QVBoxLayout(route_box)
-        route_layout.addWidget(QLabel("Priority", route_box))
+        route_box, route_layout = make_section_card("Route", content)
         self.route_editor = PriorityListEditor([], route_box)
-        route_layout.addWidget(self.route_editor)
+        self.route_editor.list_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        route_layout.addWidget(self.route_editor, 1)
         self.route_smart_risk_check = QCheckBox("Smart Risk Routing (avoid lethal fights)", route_box)
+        apply_no_focus(self.route_smart_risk_check)
         self.route_smart_risk_check.setToolTip(
             "Uses live squad HP, KO count, and relics to avoid Risky/lethal battles when injured."
         )
         route_layout.addWidget(self.route_smart_risk_check)
+
         row2 = QHBoxLayout()
-        row2.setSpacing(10)
+        row2.setSpacing(8)
         row2.addWidget(relic_box, 1)
         row2.addWidget(route_box, 1)
         layout.addLayout(row2)
 
-        # Tune Up Card
-        tune_box = QGroupBox("Tune Up", content)
-        tune_layout = QVBoxLayout(tune_box)
-        tune_layout.setSpacing(8)
+        # Row 3: Tune Up
+        tune_box, tune_layout = make_section_card("Tune Up", content)
 
-        # 1. Live Status Header
-        status_grid = QGridLayout()
-        status_grid.setSpacing(4)
+        status_strip = QHBoxLayout()
+        status_strip.setSpacing(4)
+        lv_prefix = QLabel("Lv:", tune_box)
+        lv_prefix.setObjectName("MutedHint")
         self.tuneup_area_lbl = QLabel("-", tune_box)
+        self.tuneup_area_lbl.setObjectName("MonoStat")
+        node_prefix = QLabel("| Node:", tune_box)
+        node_prefix.setObjectName("MutedHint")
         self.tuneup_node_lbl = QLabel("-", tune_box)
+        self.tuneup_node_lbl.setObjectName("MonoStat")
+        runs_prefix = QLabel("| Runs:", tune_box)
+        runs_prefix.setObjectName("MutedHint")
         self.tuneup_runs_lbl = QLabel("0", tune_box)
-        status_grid.addWidget(QLabel("Current Maze Level :", tune_box), 0, 0)
-        status_grid.addWidget(self.tuneup_area_lbl, 0, 1)
-        status_grid.addWidget(QLabel("Current Node :", tune_box), 1, 0)
-        status_grid.addWidget(self.tuneup_node_lbl, 1, 1)
-        status_grid.addWidget(QLabel("Total Run :", tune_box), 2, 0)
-        status_grid.addWidget(self.tuneup_runs_lbl, 2, 1)
-        status_grid.setColumnStretch(1, 1)
-        tune_layout.addLayout(status_grid)
+        self.tuneup_runs_lbl.setObjectName("MonoStat")
 
-        tracker_row = QHBoxLayout()
         self.tuneup_tracker_check = QCheckBox("Use Persistent Tracker", tune_box)
+        apply_no_focus(self.tuneup_tracker_check)
         self.tuneup_reset_tracker_btn = QPushButton("Reset Tracker", tune_box)
         self.tuneup_reset_tracker_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.tuneup_reset_tracker_btn)
         self.tuneup_reset_tracker_btn.clicked.connect(self._reset_tuneup_tracker)
-        tracker_row.addWidget(self.tuneup_tracker_check)
-        tracker_row.addStretch(1)
-        tracker_row.addWidget(self.tuneup_reset_tracker_btn)
-        tune_layout.addLayout(tracker_row)
 
-        # 2. Tabbed Catalogue Matrix (Tabs -> Sub-Tabs -> Items)
+        status_strip.addWidget(lv_prefix)
+        status_strip.addWidget(self.tuneup_area_lbl)
+        status_strip.addWidget(node_prefix)
+        status_strip.addWidget(self.tuneup_node_lbl)
+        status_strip.addWidget(runs_prefix)
+        status_strip.addWidget(self.tuneup_runs_lbl)
+        status_strip.addStretch(1)
+        status_strip.addWidget(self.tuneup_tracker_check)
+        status_strip.addWidget(self.tuneup_reset_tracker_btn)
+        tune_layout.addLayout(status_strip)
+
         self._tuneup_item_modes: dict[tuple[str, str, str], str] = {}
         self._active_tuneup_tab: str = "Daily"
         self._active_tuneup_subtab: str = "Skill Report I"
@@ -1918,36 +1953,34 @@ class MainWindow(QMainWindow):
             t_btn = QPushButton(tab_name, tune_box)
             t_btn.setObjectName("TuneUpTabBtn")
             t_btn.setCheckable(True)
+            apply_no_focus(t_btn)
             t_btn.clicked.connect(lambda _c=False, t=tab_name: self._on_tuneup_tab_selected(t))
             self.tuneup_tab_group.addButton(t_btn)
             self.tuneup_tab_buttons[tab_name] = t_btn
             tab_row.addWidget(t_btn)
         tune_layout.addLayout(tab_row)
 
-        matrix_row = QHBoxLayout()
-        matrix_row.setSpacing(8)
-
         self.tuneup_subtab_col = QWidget(tune_box)
-        self.tuneup_subtab_layout = QVBoxLayout(self.tuneup_subtab_col)
+        self.tuneup_subtab_layout = QHBoxLayout(self.tuneup_subtab_col)
         self.tuneup_subtab_layout.setContentsMargins(0, 0, 0, 0)
-        self.tuneup_subtab_layout.setSpacing(6)
+        self.tuneup_subtab_layout.setSpacing(4)
         self.tuneup_subtab_group = QButtonGroup(self)
         self.tuneup_subtab_group.setExclusive(True)
         self.tuneup_subtab_buttons: dict[str, QPushButton] = {}
-        matrix_row.addWidget(self.tuneup_subtab_col, 0, Qt.AlignmentFlag.AlignTop)
+        tune_layout.addWidget(self.tuneup_subtab_col)
 
         self.tuneup_items_panel = QFrame(tune_box)
+        self.tuneup_items_panel.setFrameShape(QFrame.Shape.NoFrame)
+        self.tuneup_items_panel.setStyleSheet("background: transparent; border: none;")
         self.tuneup_items_layout = QVBoxLayout(self.tuneup_items_panel)
-        self.tuneup_items_layout.setContentsMargins(6, 6, 6, 6)
-        self.tuneup_items_layout.setSpacing(6)
-        matrix_row.addWidget(self.tuneup_items_panel, 1)
+        self.tuneup_items_layout.setContentsMargins(0, 2, 0, 0)
+        self.tuneup_items_layout.setSpacing(4)
+        tune_layout.addWidget(self.tuneup_items_panel)
 
-        tune_layout.addLayout(matrix_row)
         self.tuneup_tab_buttons["Daily"].setChecked(True)
         self._on_tuneup_tab_selected("Daily")
 
         layout.addWidget(tune_box)
-
         layout.addStretch(1)
         scroll.setWidget(content)
         return scroll
@@ -2126,7 +2159,7 @@ class MainWindow(QMainWindow):
         self._active_tuneup_tab = tab_name
         while self.tuneup_subtab_layout.count():
             item = self.tuneup_subtab_layout.takeAt(0)
-            if item.widget() is not None:
+            if item is not None and item.widget() is not None:
                 self.tuneup_subtab_group.removeButton(item.widget())  # type: ignore[arg-type]
                 item.widget().deleteLater()
         self.tuneup_subtab_buttons.clear()
@@ -2139,9 +2172,9 @@ class MainWindow(QMainWindow):
             self.tuneup_subtab_col.setVisible(True)
             for idx, sub in enumerate(subtabs):
                 s_btn = QPushButton(sub, self.tuneup_subtab_col)
-                s_btn.setObjectName("NavButton")
+                s_btn.setObjectName("TuneUpSubTabBtn")
                 s_btn.setCheckable(True)
-                s_btn.setMinimumWidth(115)
+                apply_no_focus(s_btn)
                 s_btn.clicked.connect(lambda _c=False, s=sub: self._on_tuneup_subtab_selected(s))
                 self.tuneup_subtab_group.addButton(s_btn)
                 self.tuneup_subtab_buttons[sub] = s_btn
@@ -2149,6 +2182,7 @@ class MainWindow(QMainWindow):
                 if idx == 0:
                     s_btn.setChecked(True)
                     self._active_tuneup_subtab = sub
+            self.tuneup_subtab_layout.addStretch(1)
         self._refresh_tuneup_items()
 
     def _on_tuneup_subtab_selected(self, sub_name: str) -> None:
@@ -2185,12 +2219,15 @@ class MainWindow(QMainWindow):
                         badge = " [LvMAX]"
                     elif prog.current_lv is not None and prog.max_lv is not None:
                         badge = f" [Lv{prog.current_lv}/{prog.max_lv}]"
-            lbl = QLabel(f"{name}{badge}", self.tuneup_items_panel)
+            label_text = f"{name}{badge}"
+            lbl = QLabel(label_text, self.tuneup_items_panel)
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lbl.setToolTip(label_text)
             combo = _NoWheelComboBox(self.tuneup_items_panel)
             combo.addItems(["Single", "Multiple", "Max", "Skip"])
             current_mode = self._tuneup_item_modes.get((tab, sub, name), "Max")
             combo.setCurrentText(current_mode)
-            combo.setFixedWidth(100)
+            combo.setFixedWidth(92)
             combo.currentTextChanged.connect(
                 lambda val, k=(tab, sub, name): self._tuneup_item_modes.__setitem__(k, val)
             )

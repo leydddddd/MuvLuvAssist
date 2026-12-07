@@ -8,6 +8,7 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 
 from muvluv_assist.config import AppConfig, TuneUpRule, load_config, save_config
@@ -19,6 +20,14 @@ def _qt_app() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
+    if not QFontDatabase.families():
+        for font_path in (
+            Path(r"C:\Windows\Fonts\CascadiaMono.ttf"),
+            Path(r"C:\Windows\Fonts\consola.ttf"),
+        ):
+            if font_path.is_file():
+                QFontDatabase.addApplicationFont(str(font_path))
+                break
     return app
 
 
@@ -977,4 +986,96 @@ def test_shell_geometry_header_focus_mascot_and_priority_editor_polish(tmp_path:
         assert ed.list_widget.currentRow() == 0
     finally:
         win.close()
+
+
+def test_maze_dive_uniform_route_card_and_no_mining_overflow_at_960x600(tmp_path: Path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QScrollArea, QSizePolicy
+    from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
+
+    app = _qt_app()
+    tracker_path = tmp_path / "tuneup_state.json"
+    tracker = TuneUpTracker.load(tracker_path)
+    tracker.record_item(
+        "Mining",
+        "",
+        "Mining Rate (Technical Report)",
+        current_lv=12,
+        max_lv=20,
+    )
+
+    cfg = AppConfig()
+    cfg.tune_up.use_tracker = True
+    cfg.tune_up.tracker_path = str(tracker_path)
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        scroll = win.stack.currentWidget()
+        assert isinstance(scroll, QScrollArea)
+        content = scroll.widget()
+        assert content is not None
+        assert content.findChildren(QGroupBox) == []
+
+        # Uniform Relic & Route sizing: Route expands without max-height cap
+        assert win.route_editor.list_widget.maximumHeight() > 1000
+        assert win.route_editor.height() >= 96
+        assert win.route_editor.height() >= win.relic_editor.height()
+        assert win.relic_add_btn.objectName() == "CompactToolBtn"
+        assert (win.relic_add_btn.width(), win.relic_add_btn.height()) == (24, 24)
+
+        # Clickable controls on Maze Dive have NoFocus
+        for ctrl in (
+            win.area_mode_current,
+            win.area_mode_fixed,
+            win.area_mode_progression,
+            win.auto_skip_check,
+            win.defeat_retry_radio,
+            win.defeat_stop_radio,
+            win.relic_add_btn,
+            win.relic_auto_fill_btn,
+            win.route_smart_risk_check,
+            win.tuneup_tracker_check,
+            win.tuneup_reset_tracker_btn,
+            *win.tuneup_tab_buttons.values(),
+            *win.tuneup_subtab_buttons.values(),
+        ):
+            assert ctrl.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+        # Tune Up status strip and tabs sit visibly inside initial 960x600 viewport
+        area_y = win.tuneup_area_lbl.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        assert 0 <= area_y < scroll.viewport().height()
+        daily_tab_btn = win.tuneup_tab_buttons["Daily"]
+        tab_y = daily_tab_btn.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        assert 0 <= tab_y
+        assert tab_y + daily_tab_btn.height() <= scroll.viewport().height()
+
+        assert win.tuneup_subtab_buttons["Skill Report I"].objectName() == "TuneUpSubTabBtn"
+
+        # Switching to Mining with [Lv12/20] badge hides subtabs and prevents horizontal overflow
+        win.tuneup_tab_buttons["Mining"].click()
+        app.processEvents()
+        assert win.tuneup_subtab_col.isHidden()
+
+        item_labels = win.tuneup_items_panel.findChildren(QLabel)
+        assert any(
+            "Mining Rate (Technical Report) [Lv12/20]" in lbl.text()
+            for lbl in item_labels
+        )
+        for lbl in item_labels:
+            assert lbl.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
+        for combo in win.tuneup_items_panel.findChildren(QComboBox):
+            assert combo.width() == 92
+
+        for tab_name in ("Daily", "Mining", "Artifacts", "Type Gear"):
+            win.tuneup_tab_buttons[tab_name].click()
+            app.processEvents()
+            assert content.sizeHint().width() <= scroll.viewport().width()
+    finally:
+        win.close()
+
 
