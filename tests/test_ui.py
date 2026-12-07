@@ -791,3 +791,94 @@ def test_resolve_ui_dir_supports_pyinstaller_frozen_bundle(tmp_path: Path, monke
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert ui_app._resolve_ui_dir() == fake_ui
+
+
+def test_theme_qss_and_helpers_match_crisp_tactical_glass_spec(tmp_path: Path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QImage
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+    from muvluv_assist.ui import theme
+
+    app = _qt_app()
+
+    # Constants
+    assert theme.DEFAULT_WINDOW_SIZE == (960, 600)
+    assert theme.MIN_WINDOW_SIZE == (840, 500)
+    assert theme.NAV_WIDTH == 128
+    assert theme.LOG_WIDTH == 244
+    assert theme.HEADER_HEIGHT == 30
+    assert theme.GLASS_ALPHA == 199
+    assert theme.MASCOT_HEIGHT == 225
+    assert theme.MASCOT_OPACITY == 0.58
+    assert theme.FONT_MONO == '"Cascadia Mono", "Consolas", monospace'
+
+    # QSS structure & selectors
+    qss = theme.build_app_qss("a/check.svg", "a/down.svg", "a/up.svg")
+    assert "rgba(220, 238, 253, 199)" in qss
+    assert theme.FONT_MONO in qss
+    assert "outline: none;" in qss
+    assert "QListWidget::item:selected" in qss
+    assert "QListWidget::item:selected:!active" in qss
+    for selector in (
+        "#GlassContainer",
+        "#SectionCard",
+        "#SectionTitle",
+        "#TuneUpTabBtn",
+        "#TuneUpSubTabBtn",
+        "#CompactToolBtn",
+        "#PanelStatus",
+        "#LogText",
+        "#WindowCtrlBtn",
+    ):
+        assert selector in qss
+    assert 'QPushButton#WindowCtrlBtn[closeBtn="true"]:hover' in qss
+    assert "rgba(239, 68, 68, 46)" in qss
+    assert qss.index("QWidget, QLabel, QCheckBox") < qss.index("#GlassContainer")
+
+    # Font & focus helpers
+    theme.apply_app_font(None)
+    theme.apply_app_font(app)
+    assert "Cascadia Mono" in app.font().family() or app.font().styleHint() == QFont.StyleHint.Monospace
+
+    btn = QPushButton("Test")
+    theme.apply_no_focus(btn)
+    assert btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+    # Hairline & section card helpers
+    hline = theme.make_hairline()
+    assert isinstance(hline, QFrame)
+    assert hline.objectName() == "HairlineH"
+    assert hline.maximumHeight() == 1
+
+    vline = theme.make_hairline(orientation="vertical")
+    assert isinstance(vline, QFrame)
+    assert vline.objectName() == "HairlineV"
+    assert vline.maximumWidth() == 1
+
+    card, body = theme.make_section_card("Area")
+    assert card.objectName() == "SectionCard"
+    assert body.count() == 2
+    title_widget = body.itemAt(0).widget()
+    assert isinstance(title_widget, QLabel)
+    assert title_widget.objectName() == "SectionTitle"
+    assert title_widget.text() == "AREA"
+    divider_widget = body.itemAt(1).widget()
+    assert isinstance(divider_widget, QFrame)
+    assert divider_widget.maximumHeight() == 1
+
+    # Mascot ARGB scaling/opacity & error handling
+    img_path = tmp_path / "mascot.png"
+    img = QImage(20, 40, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.cyan)
+    assert img.save(str(img_path))
+    pix = theme.make_mascot_pixmap(img_path, target_height=225, opacity=0.58)
+    assert pix is not None
+    assert not pix.isNull()
+    assert pix.hasAlphaChannel()
+    assert pix.height() == 225
+
+    assert theme.make_mascot_pixmap(tmp_path / "missing.png") is None
+    corrupt_path = tmp_path / "corrupt.png"
+    corrupt_path.write_bytes(b"not-a-png")
+    assert theme.make_mascot_pixmap(corrupt_path) is None
+
