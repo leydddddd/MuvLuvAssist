@@ -1658,3 +1658,241 @@ def test_maze_runner_single_route_option_zero_ocr_fast_path(tmp_path: Path):
         ]
     finally:
         logger.close()
+
+
+def test_ui_graph_maps_sortie_scale_button_explore_vs_deploy():
+    explore_ui = {
+        "ok": True,
+        "active_screen": "PartySetup",
+        "buttons": [
+            {
+                "name": "Sortie Scale Button",
+                "path": "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+                "text": "Explore",
+                "x": 1743,
+                "y": 1020,
+                "interactable": True,
+            }
+        ],
+    }
+    m_explore = resolve_ui_graph(explore_ui)
+    assert m_explore.state == ScreenState.QUEST_PREP
+    assert "explore" in m_explore.buttons
+    assert "sim_deploy" not in m_explore.buttons
+    assert (
+        m_explore.button_paths["explore"]
+        == "Footer/Buttons/Sortie Button Container/Sortie Scale Button"
+    )
+
+    deploy_ui = {
+        "ok": True,
+        "active_screen": "PartySetup",
+        "buttons": [
+            {
+                "name": "Sortie Scale Button",
+                "path": "Footer/Buttons/Sortie Button Container/Sortie Scale Button",
+                "text": "Deploy",
+                "x": 1743,
+                "y": 1020,
+                "interactable": True,
+            }
+        ],
+    }
+    m_deploy = resolve_ui_graph(deploy_ui)
+    assert m_deploy.state == ScreenState.QUEST_PREP
+    assert "sim_deploy" in m_deploy.buttons
+    assert "explore" not in m_deploy.buttons
+
+
+def test_direct_bridge_runners_prefer_ui_payload_screen_size(tmp_path: Path):
+    quest_ui = {
+        "ok": True,
+        "active_screen": "QuestTop",
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "buttons": [
+            {
+                "name": "MazeDive",
+                "path": "GameUi/QuestTop/Container/MazeDive/MazeDive",
+                "text": "Maze Dive",
+                "x": 1590,
+                "y": 325,
+                "interactable": True,
+            },
+            {
+                "name": "Simulate",
+                "path": "GameUi/QuestTop/Container/Simulate/Simulate",
+                "text": "Simulate Battle",
+                "x": 1245,
+                "y": 590,
+                "interactable": True,
+            },
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "Exercises",
+                "x": 1480,
+                "y": 605,
+                "interactable": True,
+            },
+            {
+                "name": "Mining",
+                "path": "GameUi/QuestTop/Container/Mining/Mining",
+                "text": "Extracurricular",
+                "x": 960,
+                "y": 400,
+                "interactable": True,
+            },
+        ],
+    }
+    mismatched_win = SpyWindowController(client_size=(960, 540))
+    ocr_spy = SpyOcrEngine()
+
+    for label, runner_cls, cfg_obj in (
+        (
+            "maze",
+            MazeRunner,
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+        ),
+        (
+            "sim",
+            SimulationRunner,
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+        ),
+        (
+            "ex",
+            ExercisesRunner,
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+        ),
+        (
+            "act",
+            ExtracurricularRunner,
+            AppConfig(
+                window=WindowConfig(screenshot_interval_sec=0.0),
+                extracurricular=ExtracurricularConfig(
+                    enabled=True, collect_all=True, do_all=False, idle_mining_collect=False
+                ),
+            ),
+        ),
+    ):
+        inp = BridgeSpyInput(
+            ui_sequence=[quest_ui],
+            state_sequence=[{"ok": True, "in_battle": False}],
+        )
+        logger = AssistLogger(tmp_path / f"ui_size_{label}")
+        try:
+            runner = runner_cls(
+                cfg_obj,
+                mismatched_win,  # type: ignore[arg-type]
+                inp,  # type: ignore[arg-type]
+                ocr_spy,  # type: ignore[arg-type]
+                logger,
+                hotkey_checker=lambda _vk: False,
+                sleep_fn=lambda _s: None,
+            )
+            runner.step_once()
+            assert len(inp.button_clicks) == 1
+            assert inp.button_clicks[0][2] == (1920, 1080)
+        finally:
+            logger.close()
+    assert mismatched_win.capture_calls == 0
+
+
+def test_maze_runner_event_outcome_next_and_non_maze_backout_use_click_button(
+    tmp_path: Path,
+):
+    outcome_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "buttons": [
+            {
+                "name": "Next Button",
+                "path": "SafeArea/MazeEvent/Footer/Next Button",
+                "text": "Next",
+                "x": 1720,
+                "y": 997,
+                "interactable": True,
+            }
+        ],
+    }
+    outcome_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "EncounterOutcome",
+            "area": 25,
+            "ore": 110,
+            "event_decision": None,
+        },
+    }
+    win_ctrl = SpyWindowController(client_size=(1920, 1080))
+    ocr_spy = SpyOcrEngine()
+    inp = BridgeSpyInput(ui_sequence=[outcome_ui], state_sequence=[outcome_state])
+    logger1 = AssistLogger(tmp_path / "event_outcome_next")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr_spy,  # type: ignore[arg-type]
+            logger1,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Event outcome -> Next"
+        assert win_ctrl.capture_calls == 0
+        assert ocr_spy.read_text_calls == 0
+        assert inp.client_clicks == []
+        assert [p for p, _, _ in inp.button_clicks] == [
+            "SafeArea/MazeEvent/Footer/Next Button"
+        ]
+    finally:
+        logger1.close()
+
+    # _back_out_non_maze_screen uses click_button for volunteer_close / back
+    vol_ui = {
+        "ok": True,
+        "active_screen": "Volunteer",
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "buttons": [
+            {
+                "name": "Cancel Button Variant",
+                "path": "SafeArea/GameUi/VolunteerWindow/Frame/Buttons/Cancel Button Variant",
+                "text": "Close",
+                "x": 626,
+                "y": 975,
+                "interactable": True,
+            }
+        ],
+    }
+    win_back = SpyWindowController(client_size=(1920, 1080))
+    ocr_back = SpyOcrEngine()
+    inp_back = BridgeSpyInput(
+        ui_sequence=[vol_ui],
+        state_sequence=[{"ok": True, "in_battle": False}],
+    )
+    logger2 = AssistLogger(tmp_path / "non_maze_backout")
+    try:
+        runner_back = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_back,  # type: ignore[arg-type]
+            inp_back,  # type: ignore[arg-type]
+            ocr_back,  # type: ignore[arg-type]
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res_back = runner_back.step_once()
+        assert res_back == "Back out -> EXTRACURRICULAR"
+        assert win_back.capture_calls == 0
+        assert ocr_back.read_text_calls == 0
+        assert inp_back.client_clicks == []
+        assert [p for p, _, _ in inp_back.button_clicks] == [
+            "SafeArea/GameUi/VolunteerWindow/Frame/Buttons/Cancel Button Variant"
+        ]
+    finally:
+        logger2.close()

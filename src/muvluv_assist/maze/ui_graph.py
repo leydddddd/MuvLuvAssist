@@ -224,6 +224,8 @@ def resolve_ui_graph(
             _setdefault_btn("exercises_right_arrow", (x, y), raw_path)
         elif "preparation scale button" in name or (txt == "ready" and not ctx.has_exercises_ui):
             _setdefault_btn("sim_ready", (x, y), raw_path)
+        elif txt == "explore":
+            _setdefault_btn("explore", (x, y), raw_path)
         elif txt == "deploy" or "sortie scale button" in name:
             _setdefault_btn("sim_deploy", (x, y), raw_path)
         elif txt == "auto" or "autopartybutton" in name:
@@ -299,8 +301,6 @@ def resolve_ui_graph(
             _setdefault_btn("idle_close", (x, y), raw_path)
         elif txt == "prepare" or "preparationbutton" in path:
             _setdefault_btn("prepare", (x, y), raw_path)
-        elif txt == "explore":
-            _setdefault_btn("explore", (x, y), raw_path)
         elif txt == "skip" or name == "skip button" or "navigation hud/skip button" in path:
             _setdefault_btn("skip", (x, y), raw_path)
         elif txt == "select route":

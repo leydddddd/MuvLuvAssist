@@ -38,6 +38,8 @@ MOUSEEVENTF_LEFTUP = 0x0004
 
 NON_BLACK_LUMA_THRESHOLD = 5.0
 
+_CONSOLE_WINDOW_CLASSES = frozenset({"ConsoleWindowClass", "PseudoConsoleWindow"})
+
 
 class PROCESSENTRY32W(ctypes.Structure):
     """Win32 PROCESSENTRY32W structure with 64-bit ULONG_PTR alignment."""
@@ -399,8 +401,8 @@ class CtypesWin32Api:
         title_filter = title.strip().lower()
         fg_hwnd = self.get_foreground()
 
-        def _collect_matches(active_title_filter: str) -> list[tuple[int, WindowInfo]]:
-            found: list[tuple[int, WindowInfo]] = []
+        def _collect_matches(active_title_filter: str) -> list[tuple[int, bool, WindowInfo]]:
+            found: list[tuple[int, bool, WindowInfo]] = []
 
             def _enum_cb(hwnd_val: int | None, _lparam: int) -> bool:
                 try:
@@ -416,25 +418,30 @@ class CtypesWin32Api:
                     if int(pid_val.value) not in pids:
                         return True
 
+                    win_class = self._get_class_name(hwnd_w)
+                    if win_class in _CONSOLE_WINDOW_CLASSES:
+                        return True
+
                     win_title = self._get_window_text(hwnd_w)
                     if active_title_filter and active_title_filter not in win_title.lower():
                         return True
 
-                    win_class = self._get_class_name(hwnd_w)
                     client_size = self._get_client_size(hwnd_w)
                     iconic = bool(self._user32.IsIconic(hwnd_w))
 
+                    is_unity = win_class == "UnityWndClass"
                     score = 0
+                    if is_unity:
+                        score += 20
                     if active_title_filter and win_title.lower() == active_title_filter:
                         score += 4
-                    if win_class == "UnityWndClass":
-                        score += 2
                     if client_size[0] > 0 and client_size[1] > 0:
                         score += 1
 
                     found.append(
                         (
                             score,
+                            is_unity,
                             WindowInfo(
                                 hwnd=hwnd_int,
                                 pid=int(pid_val.value),
@@ -454,12 +461,17 @@ class CtypesWin32Api:
             return found
 
         matches = _collect_matches(title_filter)
-        if not matches and title_filter:
-            matches = _collect_matches("")
+        if title_filter and (not matches or not any(is_unity for _, is_unity, _ in matches)):
+            fallback_matches = _collect_matches("")
+            unity_fallback = [item for item in fallback_matches if item[1]]
+            if unity_fallback:
+                matches = unity_fallback
+            elif not matches:
+                matches = fallback_matches
         if not matches:
             return None
-        matches.sort(key=lambda pair: pair[0], reverse=True)
-        return matches[0][1]
+        matches.sort(key=lambda item: item[0], reverse=True)
+        return matches[0][2]
 
     def get_foreground(self) -> int:
         """Return current foreground window HWND as int (0 if none)."""

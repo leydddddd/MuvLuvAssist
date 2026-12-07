@@ -111,7 +111,7 @@ TUNEUP_TAB_PTS: dict[str, tuple[int, int]] = {
     "Daily": (105, 315),
     "Type Gear": (105, 435),
     "Mining": (105, 595),
-    "Artifacts": (105, 670),
+    "Artifacts": (105, 720),
 }
 TUNEUP_SUBTAB_PTS: tuple[tuple[int, int], ...] = (
     (400, 175),

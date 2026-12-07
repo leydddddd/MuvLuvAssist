@@ -443,6 +443,106 @@ class TuneUpSpender:
             self._last_capture = frame
         return frame
 
+    def _click_ui_button_by_texts(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+        candidate_texts: set[str],
+        *,
+        name_substrings: tuple[str, ...] = (),
+        normalize_fn: Callable[[str], str] = _normalize_text,
+    ) -> bool:
+        """Click an active UI button matching `candidate_texts` or `name_substrings` via Bridge."""
+        del hwnd  # symmetric with _click(hwnd, ...)
+        if (
+            self.input_ctrl is None
+            or not hasattr(self.input_ctrl, "get_ui")
+            or not hasattr(self.input_ctrl, "click_button")
+        ):
+            return False
+
+        try:
+            ui_payload = self.input_ctrl.get_ui()
+        except Exception:
+            return False
+        if not isinstance(ui_payload, dict) or not ui_payload.get("ok"):
+            return False
+
+        sw = ui_payload.get("screen_width") or ui_payload.get("width")
+        sh = ui_payload.get("screen_height") or ui_payload.get("height")
+        norm_candidates = {normalize_fn(t) for t in candidate_texts if t}
+        lower_substrings = tuple(s.lower() for s in name_substrings if s)
+
+        for btn in ui_payload.get("buttons") or []:
+            if not isinstance(btn, dict):
+                continue
+            if btn.get("interactable") is False or btn.get("active") is False:
+                continue
+
+            raw_text = str(btn.get("text") or "").strip()
+            norm_text = normalize_fn(raw_text) if raw_text else ""
+            btn_name = str(btn.get("name") or "").strip().lower()
+            btn_path = str(btn.get("path") or "").strip()
+            btn_path_lower = btn_path.lower()
+
+            text_matched = bool(norm_text and norm_text in norm_candidates)
+            name_matched = bool(
+                lower_substrings
+                and any(sub in btn_name or sub in btn_path_lower for sub in lower_substrings)
+            )
+            if not (text_matched or name_matched):
+                continue
+
+            bx = btn.get("x")
+            by = btn.get("y")
+            fallback_xy: tuple[int, int] | None = None
+            if (
+                isinstance(bx, int)
+                and not isinstance(bx, bool)
+                and isinstance(by, int)
+                and not isinstance(by, bool)
+            ):
+                if (
+                    isinstance(sw, int)
+                    and not isinstance(sw, bool)
+                    and isinstance(sh, int)
+                    and not isinstance(sh, bool)
+                    and sw > 0
+                    and sh > 0
+                    and (sw, sh) != CANONICAL_SIZE
+                ):
+                    bx = int(round(bx * CANONICAL_SIZE[0] / float(sw)))
+                    by = int(round(by * CANONICAL_SIZE[1] / float(sh)))
+                fallback_xy = (bx, by)
+
+            self.logger.debug(
+                f"[Tune-up] Clicking UI button {btn_path!r} (text={raw_text!r})"
+            )
+            try:
+                clicked = bool(
+                    self.input_ctrl.click_button(
+                        btn_path, fallback_xy, client_size, text=raw_text
+                    )
+                )
+                if not clicked:
+                    cooldown_sec = float(
+                        getattr(self.input_ctrl, "cooldown_sec", 0.0) or 0.0
+                    )
+                    if self._settle_sec > 0.0 or cooldown_sec > 0.0:
+                        self._sleep(max(0.25, self._settle_sec, cooldown_sec + 0.05))
+                        clicked = bool(
+                            self.input_ctrl.click_button(
+                                btn_path, fallback_xy, client_size, text=raw_text
+                            )
+                        )
+                return clicked
+            except (OSError, RuntimeError):
+                return False
+            except Exception:
+                return False
+
+        return False
+
     def _click_and_capture(
         self,
         hwnd: int,
@@ -483,9 +583,20 @@ class TuneUpSpender:
                 f"[Tune-up] Multiplier {current or '?'} != {target_label}; "
                 f"cycling ({cycle + 1}/{max_cycles})"
             )
-            clicked, frame = self._click_and_capture(
-                hwnd, TUNEUP_MULT_CYCLE_PT, client_size, capture_fn
-            )
+            if self._click_ui_button_by_texts(
+                hwnd,
+                client_size,
+                {"x1", "x10", "max", "\u00d71", "\u00d710"},
+                name_substrings=("magnification",),
+            ):
+                if self._settle_sec > 0.0:
+                    self._sleep(self._settle_sec)
+                clicked = True
+                frame = self._capture(capture_fn)
+            else:
+                clicked, frame = self._click_and_capture(
+                    hwnd, TUNEUP_MULT_CYCLE_PT, client_size, capture_fn
+                )
             if not clicked or frame is None:
                 return False
             current = self._read_live_multiplier(frame)
@@ -538,12 +649,24 @@ class TuneUpSpender:
         if current_tab == canonical_tab:
             return (frame, canonical_tab, False)
 
+        tab_texts = {
+            "Daily": {"daily"},
+            "Type Gear": {"type gear", "type equipment"},
+            "Mining": {"mining"},
+            "Artifacts": {"artifacts", "artifact"},
+        }.get(canonical_tab, {_normalize_text(canonical_tab)})
         tab_xy = TUNEUP_TAB_PTS[canonical_tab]
         for _attempt in range(2):
             self.logger.debug(f"[Tune-up] Selecting tab '{canonical_tab}' at {tab_xy}")
-            clicked, next_frame = self._click_and_capture(
-                hwnd, tab_xy, client_size, capture_fn
-            )
+            if self._click_ui_button_by_texts(hwnd, client_size, tab_texts):
+                if self._settle_sec > 0.0:
+                    self._sleep(self._settle_sec)
+                clicked = True
+                next_frame = self._capture(capture_fn)
+            else:
+                clicked, next_frame = self._click_and_capture(
+                    hwnd, tab_xy, client_size, capture_fn
+                )
             if not clicked:
                 return (frame, current_tab, False)
             if next_frame is None:
@@ -574,73 +697,12 @@ class TuneUpSpender:
             return (frame, assumed_subtab)
 
         target_norm = _normalize_subtab(sub_tab)
-        if (
-            self.input_ctrl is not None
-            and hasattr(self.input_ctrl, "get_ui")
-            and hasattr(self.input_ctrl, "click_button")
+        if self._click_ui_button_by_texts(
+            hwnd, client_size, {target_norm}, normalize_fn=_normalize_subtab
         ):
-            try:
-                ui_payload = self.input_ctrl.get_ui()
-            except Exception:
-                ui_payload = None
-            if isinstance(ui_payload, dict) and ui_payload.get("ok"):
-                sw = ui_payload.get("screen_width") or ui_payload.get("width")
-                sh = ui_payload.get("screen_height") or ui_payload.get("height")
-                for btn in ui_payload.get("buttons") or []:
-                    if not isinstance(btn, dict):
-                        continue
-                    if btn.get("interactable") is False:
-                        continue
-                    raw_text = str(btn.get("text") or "").strip()
-                    if not raw_text or _normalize_subtab(raw_text) != target_norm:
-                        continue
-                    btn_path = str(btn.get("path") or "").strip()
-                    bx = btn.get("x")
-                    by = btn.get("y")
-                    fallback_xy: tuple[int, int] | None = None
-                    if isinstance(bx, int) and isinstance(by, int):
-                        if (
-                            isinstance(sw, int)
-                            and not isinstance(sw, bool)
-                            and isinstance(sh, int)
-                            and not isinstance(sh, bool)
-                            and sw > 0
-                            and sh > 0
-                            and (sw, sh) != CANONICAL_SIZE
-                        ):
-                            bx = int(round(bx * CANONICAL_SIZE[0] / float(sw)))
-                            by = int(round(by * CANONICAL_SIZE[1] / float(sh)))
-                        fallback_xy = (bx, by)
-                    self.logger.debug(
-                        f"[Tune-up] Selecting sub-tab '{sub_tab}' via UI button {btn_path!r}"
-                    )
-                    clicked = False
-                    try:
-                        clicked = bool(
-                            self.input_ctrl.click_button(
-                                btn_path, fallback_xy, client_size, text=raw_text
-                            )
-                        )
-                        if not clicked:
-                            cooldown_sec = float(
-                                getattr(self.input_ctrl, "cooldown_sec", 0.0) or 0.0
-                            )
-                            if self._settle_sec > 0.0 or cooldown_sec > 0.0:
-                                self._sleep(
-                                    max(0.25, self._settle_sec, cooldown_sec + 0.05)
-                                )
-                                clicked = bool(
-                                    self.input_ctrl.click_button(
-                                        btn_path, fallback_xy, client_size, text=raw_text
-                                    )
-                                )
-                    except Exception:
-                        clicked = False
-                    if clicked:
-                        if self._settle_sec > 0.0:
-                            self._sleep(self._settle_sec)
-                        return (self._capture(capture_fn), target_norm)
-                    break
+            if self._settle_sec > 0.0:
+                self._sleep(self._settle_sec)
+            return (self._capture(capture_fn), target_norm)
 
         labels: list[tuple[int, str, np.ndarray]] = []
         for idx, (sx, sy) in enumerate(TUNEUP_SUBTAB_PTS):
@@ -751,7 +813,9 @@ class TuneUpSpender:
     ) -> int:
         ore_label = "?" if ore is None else str(ore)
         prefix = reason or f"[Tune-up | Ore: {ore_label}]"
-        if self._click(hwnd, TUNEUP_DONE_PT, client_size):
+        if self._click_ui_button_by_texts(
+            hwnd, client_size, {"done"}
+        ) or self._click(hwnd, TUNEUP_DONE_PT, client_size):
             self.logger.status(f"{prefix} Clicking Done")
         else:
             self.logger.status(

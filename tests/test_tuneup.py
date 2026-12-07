@@ -1806,3 +1806,120 @@ def test_match_card_rule_normalizes_roman_ii_and_single_card_daily_disk_fallback
     assert inp.button_clicks == [("TuneUp/SubTabs/Disk", "Disk")]
     assert inp.client_clicks == [(777, 333), TUNEUP_DONE_PT]
 
+
+def test_tuneup_spender_chrome_buttons_use_click_button_when_ui_has_them(tmp_path: Path):
+    dummy_frame = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+    class _NoopOcr:
+        def read_text(self, _bgr, enhance: bool = True) -> str:
+            return ""
+
+        def read_int(self, _bgr) -> int | None:
+            return None
+
+    class _ChromeUiInput:
+        def __init__(self) -> None:
+            self.button_clicks: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None, str]] = []
+            self.client_clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+            self.category = "Mining"
+            self.mag = "Single"
+
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": 100,
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": 100,
+                        "category": self.category,
+                        "magnification": self.mag,
+                    },
+                },
+            }
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1080,
+                "buttons": [
+                    {
+                        "name": "ArtifactsTab",
+                        "path": "TuneUp/Tabs/Artifacts",
+                        "text": "Artifacts",
+                        "x": 105,
+                        "y": 768,
+                        "interactable": True,
+                    },
+                    {
+                        "name": "MagnificationButton",
+                        "path": "TuneUp/Header/MagnificationButton",
+                        "text": "x1" if self.mag == "Single" else "Max",
+                        "x": 1720,
+                        "y": 186,
+                        "interactable": True,
+                    },
+                    {
+                        "name": "DoneButton",
+                        "path": "TuneUp/Footer/DoneButton",
+                        "text": "Done",
+                        "x": 1755,
+                        "y": 992,
+                        "interactable": True,
+                    },
+                ],
+            }
+
+        def click_button(self, path, fallback_canonical_xy=None, client_size=None, text=""):
+            self.button_clicks.append((path, fallback_canonical_xy, client_size, text))
+            if path == "TuneUp/Tabs/Artifacts":
+                self.category = "Artifact"
+            elif path == "TuneUp/Header/MagnificationButton":
+                self.mag = "Max"
+            return True
+
+        def click_client(self, hwnd, canonical_xy, client_size):
+            self.client_clicks.append((hwnd, canonical_xy, client_size))
+            return True
+
+    logger = _make_logger(tmp_path)
+    inp = _ChromeUiInput()
+    try:
+        spender = TuneUpSpender(
+            TuneUpConfig(),
+            _NoopOcr(),  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+
+        # 1. _navigate_tab("Artifacts") clicks via click_button
+        frame_out, active_tab, changed = spender._navigate_tab(
+            "Artifacts", dummy_frame, "Mining", 101, (1920, 1080), lambda: dummy_frame
+        )
+        assert frame_out is not None
+        assert active_tab == "Artifacts"
+        assert changed is True
+
+        # 2. ensure_multiplier("Max") clicks via click_button and updates _last_capture
+        spender._last_capture = None
+        assert spender.ensure_multiplier("Max", 101, (1920, 1080), lambda: dummy_frame) is True
+        assert spender._last_capture is not None
+
+        # 3. _finish_with_done clicks Done via click_button
+        assert spender._finish_with_done(100, 101, (1920, 1080)) == 100
+    finally:
+        logger.close()
+
+    assert inp.client_clicks == []
+    assert [p for p, _, _, _ in inp.button_clicks] == [
+        "TuneUp/Tabs/Artifacts",
+        "TuneUp/Header/MagnificationButton",
+        "TuneUp/Footer/DoneButton",
+    ]
+    assert inp.button_clicks[0][1] == (105, 720)
+    assert inp.button_clicks[2][1] == (1755, 930)
+

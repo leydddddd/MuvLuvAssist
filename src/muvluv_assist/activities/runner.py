@@ -597,24 +597,24 @@ class ExtracurricularRunner:
                 bgr = pil_to_bgr(rgb_img)
             return rgb_img, bgr
 
-        if info.client_size[0] > 0 and info.client_size[1] > 0:
+        ui_payload_dict = self._tick_ui_payload or {}
+        sw = ui_payload_dict.get("screen_width")
+        if not (_is_real_int(sw) and sw > 0):
+            sw = ui_payload_dict.get("width")
+        sh = ui_payload_dict.get("screen_height")
+        if not (_is_real_int(sh) and sh > 0):
+            sh = ui_payload_dict.get("height")
+        if _is_real_int(sw) and _is_real_int(sh) and sw > 0 and sh > 0:
+            client_size = (int(sw), int(sh))
+        elif info.client_size[0] > 0 and info.client_size[1] > 0:
             client_size = info.client_size
         else:
-            sw = (self._tick_ui_payload or {}).get("screen_width") or (
-                self._tick_ui_payload or {}
-            ).get("width")
-            sh = (self._tick_ui_payload or {}).get("screen_height") or (
-                self._tick_ui_payload or {}
-            ).get("height")
-            if _is_real_int(sw) and _is_real_int(sh) and sw > 0 and sh > 0:
-                client_size = (sw, sh)
-            else:
-                cap_img, _ = _ensure_frame()
-                if cap_img is None:
-                    if self._check_stall(now, None, "capture_failed"):
-                        return "STOP"
-                    return "WAIT"
-                client_size = (cap_img.width, cap_img.height)
+            cap_img, _ = _ensure_frame()
+            if cap_img is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            client_size = (cap_img.width, cap_img.height)
 
         if self._tick_ui_match is not None and self._tick_ui_match.state is not None:
             if self._tick_ui_match.state == ScreenState.PROMO_POPUP:

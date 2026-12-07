@@ -977,10 +977,28 @@ class MazeRunner:
                     )
                     return f"Event -> {chosen_text} (MemoryDB)"
 
+        if self._tick_ui_match is not None and "next" in self._tick_ui_match.buttons:
+            clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
+            if not clicked:
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                f"[{btn_src}] Event outcome -> Next"
+            )
+            return "Event outcome -> Next"
+
         frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
         if frame_bgr is None:
             return "WAIT"
         xy, desc = choose_event_action(frame_bgr, self.ocr, event_cfg)
+        if "next" in desc.lower():
+            clicked, btn_src = self._click_ui_key(hwnd, "next", xy, client_size)
+            if not clicked:
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Event -> {desc}"
+            )
+            return desc
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
@@ -1142,6 +1160,14 @@ class MazeRunner:
         if frame_bgr is None:
             return "WAIT"
         xy, desc = choose_support_action(obs.state, frame_bgr, self.ocr, self.cfg.support)
+        if "leave" in desc.lower():
+            clicked, btn_src = self._click_ui_key(hwnd, "leave", xy, client_size)
+            if not clicked:
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [{btn_src}] Support -> {desc}"
+            )
+            return desc
         if not self._click(hwnd, xy, client_size):
             return "WAIT"
         self.logger.status(
@@ -1172,10 +1198,25 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        self._run_completion_pending = True
+        if (
+            not self._is_dry_run()
+            and self._tuneup_done_for_run
+            and self._tick_ui_match is not None
+            and "popup_close" not in self._tick_ui_match.buttons
+            and "done" in self._tick_ui_match.buttons
+        ):
+            clicked, btn_src = self._click_ui_key(hwnd, "done", TUNEUP_DONE_PT, client_size)
+            if not clicked:
+                return "WAIT"
+            self.logger.status(
+                f"[Run #{self.run_num} | Tune-up] [{btn_src}] Already finished -> clicking Done"
+            )
+            return "Tune-up -> Done"
+
         frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
         if frame_bgr is None:
             return "WAIT"
-        self._run_completion_pending = True
         if self._is_dry_run():
             ore = self.tuneup_spender.read_ore(frame_bgr)
             mult = self.tuneup_spender.read_multiplier(frame_bgr)
@@ -1230,17 +1271,23 @@ class MazeRunner:
             crop_canonical(frame_bgr, TUNEUP_EXIT_CONFIRM_BODY_BOX)
         ).lower()
         if "remaining" in confirm_text or "carried over" in confirm_text or "quit with" in confirm_text:
-            if not self._click(hwnd, TUNEUP_EXIT_CONFIRM_OK_PT, client_size):
+            clicked, btn_src = self._click_ui_key(
+                hwnd, "popup_close", TUNEUP_EXIT_CONFIRM_OK_PT, client_size
+            )
+            if not clicked:
                 return "WAIT"
             self.logger.status(
-                f"[Run #{self.run_num} | Tune-up] Exit confirmation (remaining Ore) -> clicking OK"
+                f"[Run #{self.run_num} | Tune-up] [{btn_src}] Exit confirmation (remaining Ore) -> clicking OK"
             )
             return "Tune-up -> confirm exit"
 
         if self._tuneup_done_for_run:
-            if not self._click(hwnd, TUNEUP_DONE_PT, client_size):
+            clicked, btn_src = self._click_ui_key(hwnd, "done", TUNEUP_DONE_PT, client_size)
+            if not clicked:
                 return "WAIT"
-            self.logger.status(f"[Run #{self.run_num} | Tune-up] Already finished -> clicking Done")
+            self.logger.status(
+                f"[Run #{self.run_num} | Tune-up] [{btn_src}] Already finished -> clicking Done"
+            )
             return "Tune-up -> Done"
 
         remaining_ore = self.tuneup_spender.run_spend_session(
@@ -1265,16 +1312,17 @@ class MazeRunner:
     ) -> str:
         btns = self._tick_ui_match.buttons if self._tick_ui_match is not None else {}
         if state == ScreenState.EXTRACURRICULAR:
-            ui_pt = btns.get("volunteer_close") or btns.get("popup_close")
+            candidate_keys = ("volunteer_close", "popup_close", "back", "home_tab")
             fallback = _VOLUNTEER_CLOSE_PT
         elif state == ScreenState.IDLE_ACTIVITY:
-            ui_pt = btns.get("idle_close") or btns.get("popup_close")
+            candidate_keys = ("idle_close", "popup_close", "back", "home_tab")
             fallback = _IDLE_CLOSE_PT
         else:
-            ui_pt = btns.get("back") or btns.get("result_home")
+            candidate_keys = ("back", "result_home", "home_tab")
             fallback = SIM_BACK_PT
-        btn_src = "UI" if ui_pt is not None else "OCR"
-        if not self._click(hwnd, ui_pt or fallback, client_size):
+        matched_key = next((k for k in candidate_keys if k in btns), "back")
+        clicked, btn_src = self._click_ui_key(hwnd, matched_key, fallback, client_size)
+        if not clicked:
             return "WAIT"
         self.logger.status(
             f"[Run #{self.run_num} | Nav] [{btn_src}] Unexpected {state.value} in MazeRunner -> backing out"
@@ -1398,31 +1446,31 @@ class MazeRunner:
             _, frame_bgr = _ensure_frame()
             return frame_bgr
 
-        if info.client_size[0] > 0 and info.client_size[1] > 0:
+        ui_payload_dict = self._tick_ui_payload or {}
+        sw = ui_payload_dict.get("screen_width")
+        if not (isinstance(sw, int) and not isinstance(sw, bool) and sw > 0):
+            sw = ui_payload_dict.get("width")
+        sh = ui_payload_dict.get("screen_height")
+        if not (isinstance(sh, int) and not isinstance(sh, bool) and sh > 0):
+            sh = ui_payload_dict.get("height")
+        if (
+            isinstance(sw, int)
+            and not isinstance(sw, bool)
+            and isinstance(sh, int)
+            and not isinstance(sh, bool)
+            and sw > 0
+            and sh > 0
+        ):
+            client_size = (int(sw), int(sh))
+        elif info.client_size[0] > 0 and info.client_size[1] > 0:
             client_size = info.client_size
         else:
-            sw = (self._tick_ui_payload or {}).get("screen_width") or (
-                self._tick_ui_payload or {}
-            ).get("width")
-            sh = (self._tick_ui_payload or {}).get("screen_height") or (
-                self._tick_ui_payload or {}
-            ).get("height")
-            if (
-                isinstance(sw, int)
-                and not isinstance(sw, bool)
-                and isinstance(sh, int)
-                and not isinstance(sh, bool)
-                and sw > 0
-                and sh > 0
-            ):
-                client_size = (sw, sh)
-            else:
-                cap_img, _ = _ensure_frame()
-                if cap_img is None:
-                    if self._check_stall(now, None, "capture_failed"):
-                        return "STOP"
-                    return "WAIT"
-                client_size = (cap_img.width, cap_img.height)
+            cap_img, _ = _ensure_frame()
+            if cap_img is None:
+                if self._check_stall(now, None, "capture_failed"):
+                    return "STOP"
+                return "WAIT"
+            client_size = (cap_img.width, cap_img.height)
 
         has_result_nav = (
             self._tick_ui_match is not None
